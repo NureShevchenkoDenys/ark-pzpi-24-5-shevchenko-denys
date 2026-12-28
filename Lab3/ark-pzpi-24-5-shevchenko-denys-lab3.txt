@@ -1,0 +1,1090 @@
+Міністерство освіти і науки України
+Харківський національний університет радіоелектроніки
+
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+
+
+
+ЗВІТ
+до лабораторної роботи № 3
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Програмна система оптимізації режимів охолодження на сенсорному вентиляційному стенді. Бізнес-логіка та функції адміністрування серверної частини»
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-5
+Шевченко Денис Біролович
+
+Перевірив
+[посада викладача]
+[прізвище, ім’я, по батькові викладача лабораторних занять]
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Історію змін документа наведено в таблиці 1.1.
+Таблиця 1.1 — Історія змін звіту
+№ | Дата | Версія звіту | Опис змін
+1 | 25.12.2026 | 0.1 | Описано математичні методи та бізнес-логіку
+2 | 25.12.2026 | 0.9 | Додано функції адміністрування, діаграми та фрагменти коду
+3 | 25.12.2026 | 1.0 | Додано результати випробувань і хронологію відеозапису
+
+
+2 ЗАВДАННЯ
+
+Мета роботи — реалізувати бізнес-логіку серверної частини системи CoolBench і функції її адміністрування.
+Для досягнення мети потрібно виконати такі завдання:
+- обрати математичні методи для оцінювання режимів охолодження та реалізувати їх;
+- побудувати діаграми діяльності та взаємодії;
+- реалізувати керування користувачами, параметрами, резервними копіями, експортом, імпортом і сертифікатами;
+- забезпечити локалізацію, інтернаціоналізацію та захист персональних даних;
+- перевірити обчислення автоматизованими тестами та на серії випробувань.
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+
+3.1 Інженерні рішення
+
+Бізнес-логіку розміщено в модулях каталогу services. Вони не залежать від бібліотеки Flask [1] і отримують звичайні об’єкти мови, тому кожну формулу можна перевірити окремим тестом. Обчислення поділено між трьома модулями:
+- psychrometrics — властивості вологого повітря;
+- thermal_analysis — показники одного випробування;
+- recommendation — усереднення повторів і порівняння профілів.
+Послідовність побудови рекомендації показано діаграмою діяльності на рисунку Б.1 в додатку Б, а взаємодію об’єктів — діаграмою послідовності на рисунку Б.2 у тому самому додатку.
+Обчислення виконуються лише з метричними значеннями. Переведення в одиниці користувача відбувається лише під час формування відповіді, тому похибка перетворення не накопичується.
+
+3.2 Показники одного випробування
+
+Енергія. Вентилятор живиться сталою напругою, а струм вимірюється через нерівні проміжки часу. Енергію обчислено методом трапецій:
+E = U / 3600 * sum[k=1..n-1] (I(k) + I(k+1)) / 2 * (t(k+1) - t(k)),  (3.1)
+де E — енергія, Вт·год; U — напруга живлення, В; I(k) — струм у момент t(k), А; n — кількість вимірювань.
+  1  def integrate_energy(samples: Sequence[Measurement], voltage: float) -> float:
+  2      """Інтегрує потужність методом трапецій і повертає енергію у Вт·год."""
+  3      ampere_seconds = 0.0
+  4      for previous, current in zip(samples, samples[1:]):
+  5          interval = current.elapsed_seconds - previous.elapsed_seconds
+  6          ampere_seconds += (previous.current + current.current) / 2 * interval
+  7      return voltage * ampere_seconds / SECONDS_PER_HOUR
+
+Метод трапецій точніший за множення струму на сталий проміжок, коли вимірювання надходять нерівномірно, наприклад після втрати зв’язку.
+Точність підтримання температури. Похибку визначено як середньоквадратичне відхилення від цільової температури на усталеній ділянці:
+σp = sqrt(1 / m * sum[i=1..m] (T(i) - Tц)^2),  (3.2)
+де T(i) — виміряна температура, °C; Tц — цільова температура, °C; m — кількість вимірювань на усталеній ділянці.
+Усталена ділянка починається з моменту, після якого температура вже не виходить за межі смуги ±1 °C навколо цільової. Ширину смуги може змінити адміністратор. Пошук виконується від останнього вимірювання до першого, тому достатньо одного проходу:
+  1  def find_settling_time(
+  2      samples: Sequence[Measurement], target: float, band: float
+  3  ) -> float | None:
+  4      """Знаходить момент, після якого температура не виходить за межі смуги."""
+  5      settled_from = None
+  6      for item in reversed(samples):
+  7          if abs(item.temperature - target) > band:
+  8              break
+  9          settled_from = item.elapsed_seconds
+ 10      if settled_from is None:
+ 11          return None
+ 12      return settled_from - samples[0].elapsed_seconds
+
+Стала часу охолодження. За законом Ньютона температура під час охолодження змінюється за експонентою:
+T(t) = Tк + (T0 - Tк) * exp(-t / τ),  (3.3)
+де T0 — початкова температура; Tк — кінцева температура; τ — стала часу, с.
+Після логарифмування залежність стає лінійною:
+ln((T(i) - Tк) / (T0 - Tк)) = -t(i) / τ.  (3.4)
+Нахил прямої знаходиться методом найменших квадратів, де y — ліва частина попередньої формули:
+b = sum((t(i) - t_сер) * (y(i) - y_сер)) / sum((t(i) - t_сер)^2),  τ = -1 / b,  (3.5)
+Кінцеву температуру оцінено як середнє останньої десятої частини запису. До регресії входить лише ділянка, на якій відбулося 90 % спаду температури: далі корисний сигнал стає меншим за шум датчика. Якість наближення характеризує коефіцієнт детермінації R². Повний код наведено в додатку В.
+Запас до конденсації. Точку роси обчислено за формулою Магнуса:
+Tр = 243,12 * γ / (17,62 - γ),  γ = ln(RH / 100) + 17,62 * T / (243,12 + T),  (3.6)
+де T — температура повітря, °C; RH — відносна вологість, %.
+Якщо різниця між температурою повітря та точкою роси менша за допустиму, сервер створює сповіщення.
+
+3.3 Порівняння профілів і рекомендація
+
+Одного випробування недостатньо для висновку, тому показники повторів усереднюються. Для середньої потужності визначається половина ширини довірчого інтервалу з імовірністю 95 %:
+Δ = t(0,95; n-1) * s / sqrt(n),  (3.7)
+де t — квантиль розподілу Стьюдента; s — вибіркове стандартне відхилення; n — кількість повторів.
+Критерії мають різні одиниці, тому спочатку вони нормуються: найкраще значення дорівнює нулю, найгірше — одиниці. Інтегральна оцінка профілю дорівнює:
+S(j) = 1 - sum[c=1..4] w(c) * (x(j,c) - min x(c)) / (max x(c) - min x(c)),  (3.8)
+де x(j,c) — значення критерію c для профілю j; w(c) — вага критерію.
+Критеріями є середня потужність (вага 0,40), похибка температури (0,30), час усталення (0,15) та найбільша температура (0,15). Ваги може змінити адміністратор, після чого вони нормуються до одиничної суми. Упорядкування профілів виконує така функція:
+  1  def rank_profiles(
+  2      summaries: Sequence[ProfileSummary], weights: Weights
+  3  ) -> list[RankedProfile]:
+  4      """Упорядковує профілі за зваженою сумою нормованих критеріїв."""
+  5      if not summaries:
+  6          return []
+  7      penalties = [0.0] * len(summaries)
+  8      for criterion in ("power", "error", "settling", "peak"):
+  9          normalized = _normalize([getattr(item, criterion) for item in summaries])
+ 10          weight = getattr(weights, criterion)
+ 11          penalties = [
+ 12              total + weight * value for total, value in zip(penalties, normalized)
+ 13          ]
+ 14  
+ 15      highest_power = max(item.power for item in summaries)
+ 16      ranked = [
+ 17          RankedProfile(
+ 18              summary=summary,
+ 19              score=1 - penalty,
+ 20              is_pareto_optimal=_is_pareto_optimal(summary, summaries),
+ 21              saving_percent=_saving_percent(summary.power, highest_power),
+ 22          )
+ 23          for summary, penalty in zip(summaries, penalties)
+ 24      ]
+ 25      return sorted(ranked, key=lambda item: item.score, reverse=True)
+
+Зважена сума залежить від обраних ваг, тому додатково визначаються оптимальні за Парето профілі. Профіль є оптимальним, якщо жоден інший не переважає його водночас за енергією та точністю:
+  1  def _is_pareto_optimal(
+  2      candidate: ProfileSummary, summaries: Sequence[ProfileSummary]
+  3  ) -> bool:
+  4      """Перевіряє, що жоден профіль не кращий водночас за енергією та точністю."""
+  5      return not any(
+  6          other.power <= candidate.power
+  7          and other.error <= candidate.error
+  8          and (other.power < candidate.power or other.error < candidate.error)
+  9          for other in summaries
+ 10      )
+
+Пояснення рекомендації складається за шаблонами з уже обчислених значень, тому не може суперечити таблиці показників.
+
+3.4 Функції адміністрування
+
+Функції доступні лише користувачам із роллю адміністратора та поділені на групи, наведені в таблиці 3.1.
+Таблиця 3.1 — Функції адміністрування
+Група | Шлях | Можливості
+Користувачі | /admin/users | Перегляд, зміна ролі, блокування, вилучення
+Параметри | /admin/settings | Ваги критеріїв, межі сповіщень, період передавання
+Журнал | /admin/audit | Перегляд дій користувачів
+Статистика | /admin/statistics | Кількість об’єктів і обсяг бази
+Резервні копії | /admin/backups | Створення, перелік, відновлення
+Обмін даними | /admin/export, /admin/import | Перенесення стендів, профілів і параметрів
+Сертифікат | /admin/certificate | Строк дії, відбиток, випуск нового сертифіката
+
+Останнього активного адміністратора не можна вилучити, заблокувати чи позбавити ролі, інакше система стала б некерованою.
+Резервне копіювання. Копія створюється засобами SQLite через з’єднання SQLAlchemy [2] під час роботи сервера й залишається узгодженою. Перед відновленням файл перевіряється, а поточний стан зберігається до страхової копії:
+  1  def restore_backup(engine: Engine, directory: Path, name: str) -> Path:
+  2      """Відновлює базу з копії та повертає страхову копію попереднього стану."""
+  3      path = directory / name
+  4      # Шаблон імені не дає вийти за межі каталогу резервних копій.
+  5      if not BACKUP_NAME_PATTERN.fullmatch(name) or not path.is_file():
+  6          raise ApiError("backup_invalid")
+  7      with closing(sqlite3.connect(path)) as source:
+  8          _verify_backup(source)
+  9          safety_copy = create_backup(engine, directory)
+ 10          connection = engine.raw_connection()
+ 11          try:
+ 12              source.backup(connection.driver_connection)
+ 13          finally:
+ 14              connection.close()
+ 15      return safety_copy
+
+Назва файлу порівнюється з шаблоном, тому запит не може прочитати файл поза каталогом копій.
+Системні параметри. Для кожного параметра задано значення за замовчуванням і допустимі межі:
+  1  RULES = {
+  2      "weight_power": SettingRule(0.40, 0, 1),
+  3      "weight_error": SettingRule(0.30, 0, 1),
+  4      "weight_settling": SettingRule(0.15, 0, 1),
+  5      "weight_peak": SettingRule(0.15, 0, 1),
+  6      "settling_band": SettingRule(1.0, 0.1, 5),
+  7      "condensation_margin": SettingRule(2.0, 0, 10),
+  8      "stall_duty": SettingRule(30.0, 5, 100),
+  9      "report_interval_seconds": SettingRule(5.0, 1, 60),
+ 10  }
+
+Сертифікати. Сервер показує власника, строк дії та відбиток сертифіката й може випустити новий самопідписаний сертифікат. Для відкритого доступу з Інтернету потрібен сертифікат, виданий загальновизнаним центром сертифікації.
+
+3.5 Локалізація та захист персональних даних
+
+Повідомлення сервера доступні українською та англійською мовами. Користувач обирає мову, систему одиниць і часовий пояс. Абсолютна температура та різниця температур переводяться по-різному: для різниці не додається зсув у 32 градуси.
+  1  def localize_temperature(celsius: float) -> float:
+  2      """Перетворює абсолютну температуру на одиниці користувача."""
+  3      value = celsius * 9 / 5 + 32 if is_imperial() else celsius
+  4      return round(value, 2)
+
+  1  def localize_temperature_difference(kelvins: float) -> float:
+  2      """Перетворює різницю температур, для якої зсув шкали не потрібен."""
+  3      return round(kelvins * 9 / 5 if is_imperial() else kelvins, 2)
+
+Назви впорядковуються за українською абеткою з урахуванням літер «ґ», «є», «і», «ї». Обидві мови інтерфейсу мають напрямок письма зліва направо, а напрямок задається в тексті сторінки разом із мовою.
+Відповідність Загальному регламенту про захист даних [3] забезпечують такі рішення:
+- під час реєстрації фіксується момент надання згоди;
+- зберігаються лише адреса, ім’я та налаштування користувача;
+- користувач може отримати всі свої дані одним запитом;
+- після вилучення облікового запису дані випробувань залишаються, але втрачають зв’язок з особою.
+  1  def erase_account():
+  2      """Право на забуття (стаття 17): технічні дані стають знеособленими."""
+  3      password = RequestData.from_request().text("password", max_length=128)
+  4      if not check_password_hash(g.user.password_hash, password):
+  5          raise AuthenticationError("credentials_invalid")
+  6      ensure_administrator_remains(g.user)
+  7      session = get_session()
+  8      # Зовнішні ключі користувача отримують значення NULL (ON DELETE SET NULL).
+  9      session.delete(g.user)
+ 10      record_action(session, None, "erase", "user")
+ 11      session.commit()
+ 12      return "", 204
+
+
+3.6 Перевірка роботи
+
+Для серверної частини створено 37 автоматизованих тестів, із них 9 перевіряють математичне оброблення, а 11 — адміністрування та захист даних. Тести використовують дані з відомою відповіддю. Наприклад, для ідеальної експоненти перевіряється, що знайдена стала часу збігається із заданою. Усі тести пройдено.
+Далі проведено серію з дев’яти випробувань тривалістю 600 с: по три повтори для трьох профілів. Замість фізичного стенда використано програмну модель, яка працює з тим самим кодом пристрою та передає дані через HTTPS. Цільова температура становила 35 °C, початкова — 50 °C. Результати наведено в таблиці 3.2.
+Таблиця 3.2 — Результати порівняння профілів
+Профіль | Оцінка | Потужність, Вт | Похибка, °C | Усталення, с | Економія, %
+ПІД-регулятор | 1,000 | 1,681 ± 0,001 | 0,31 | 160 | 59,7
+Гістерезис 1,5 °C | 0,508 | 3,146 ± 0,058 | 1,13 | 600 | 24,5
+Максимальний обдув | 0,000 | 4,167 ± 0,001 | 2,99 | 600 | 0,0
+
+Найкращим виявився ПІД-регулятор: він споживає на 59,7 % менше енергії, ніж максимальний обдув, і найточніше підтримує температуру. Для двох інших профілів температура не залишилася в межах смуги ±1 °C, тому часом усталення вважається повна тривалість випробування. Криві температури показано на рисунку 3.1.
+Рисунок 3.1 — Зміна температури для трьох профілів
+
+Обчислення перевірено порівнянням із теорією. Для максимального обдуву модель стенда має усталену температуру 24 + 20 / 2,5 = 32,0 °C і сталу часу 120 / 2,5 = 48 с. Сервер за вимірюваннями з шумом отримав 32,0 °C і 48,6 с, коефіцієнт детермінації становив 0,999. Отримані числа характеризують модель; для фізичного стенда випробування потрібно повторити. Відомості про відеозапис наведено в додатку А.
+
+4 ВИСНОВКИ
+
+Під час лабораторної роботи реалізовано бізнес-логіку системи CoolBench: обчислення енергії, похибки регулювання, часу усталення, сталої часу та запасу до конденсації, а також порівняння профілів за інтегральною оцінкою та принципом Парето.
+Створено функції адміністрування користувачів, параметрів, резервних копій, обміну даними та сертифікатів. Реалізовано дві мови, дві системи одиниць і права суб’єкта персональних даних. Правильність роботи підтверджено 37 тестами та збігом обчислених показників із теоретичними значеннями.
+
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+
+1) Flask Documentation. Pallets. URL: https://flask.palletsprojects.com/en/stable/ (дата звернення: 25.12.2026).
+2) SQLAlchemy 2.0 Documentation. SQLAlchemy. URL: https://docs.sqlalchemy.org/en/20/ (дата звернення: 25.12.2026).
+3) Regulation (EU) 2016/679 of the European Parliament and of the Council of 27 April 2016 (General Data Protection Regulation). EUR-Lex. URL: https://eur-lex.europa.eu/eli/reg/2016/679/oj (дата звернення: 25.12.2026).
+
+ДОДАТОК А
+Відеозапис
+
+Посилання на відеозапис: [додати посилання на YouTube після завантаження відео]
+Хронологічний опис відеозапису:
+00:00 — Вступ: тема та мета роботи
+00:30 — Структура бізнес-логіки та діаграми
+01:25 — Показники одного випробування
+02:50 — Порівняння профілів і рекомендація
+04:00 — Демонстрація порівняння у вебклієнті
+05:05 — Адміністрування, резервні копії, сертифікат
+06:20 — Мови, одиниці, персональні дані
+07:00 — Автоматизовані тести
+07:35 — Висновки
+
+ДОДАТОК Б
+UML-діаграми
+
+Рисунок Б.1 — Діаграма діяльності: формування рекомендації
+
+Рисунок Б.2 — Діаграма послідовності: порівняння профілів
+
+Рамка на діаграмі послідовності позначає дії, які повторюються для кожного випробування.
+
+ДОДАТОК В
+Програмний код
+
+Посилання на код у репозиторії GitHub: https://github.com/NureShevchenkoDenys/ark-pzpi-24-5-shevchenko-denys/tree/main/Lab3
+
+В.1 Бізнес-логіка
+
+Файл coolbench/services/psychrometrics.py:
+  1  """Психрометричні обчислення для вологого повітря."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import math
+  6  
+  7  # Коефіцієнти формули Магнуса для діапазону від -45 до +60 °C.
+  8  MAGNUS_A = 17.62
+  9  MAGNUS_B = 243.12
+ 10  MIN_HUMIDITY = 1.0
+ 11  
+ 12  
+ 13  def dew_point(temperature: float, humidity: float) -> float:
+ 14      """Обчислює температуру точки роси (°C) за формулою Магнуса."""
+ 15      relative = max(humidity, MIN_HUMIDITY) / 100
+ 16      gamma = math.log(relative) + MAGNUS_A * temperature / (MAGNUS_B + temperature)
+ 17      return MAGNUS_B * gamma / (MAGNUS_A - gamma)
+ 18  
+ 19  
+ 20  def condensation_margin(temperature: float, humidity: float) -> float:
+ 21      """Повертає запас між температурою повітря та точкою роси."""
+ 22      return temperature - dew_point(temperature, humidity)
+
+Файл coolbench/services/thermal_analysis.py:
+  1  """Математична обробка часового ряду одного випробування."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import math
+  6  from collections.abc import Sequence
+  7  from dataclasses import dataclass
+  8  
+  9  from ..errors import ConflictError
+ 10  from ..models import Measurement
+ 11  from .psychrometrics import condensation_margin
+ 12  
+ 13  SECONDS_PER_HOUR = 3600
+ 14  MIN_SAMPLES = 10
+ 15  MIN_TEMPERATURE_DROP = 2.0
+ 16  MIN_REGRESSION_POINTS = 5
+ 17  # Частка повного спаду температури, на якій експонента ще добре помітна.
+ 18  REGRESSION_DROP_SHARE = 0.9
+ 19  # Кінцева температура Tк є середнім значенням останньої десятої частини запису.
+ 20  TAIL_DIVISOR = 10
+ 21  
+ 22  
+ 23  @dataclass(frozen=True)
+ 24  class RunMetrics:
+ 25      """Показники якості одного випробування в метричних одиницях."""
+ 26  
+ 27      sample_count: int
+ 28      duration_seconds: float
+ 29      energy_wh: float
+ 30      average_power: float
+ 31      mean_temperature: float
+ 32      temperature_deviation: float
+ 33      tracking_error: float
+ 34      peak_temperature: float
+ 35      settling_seconds: float | None
+ 36      time_constant_seconds: float | None
+ 37      determination: float | None
+ 38      min_condensation_margin: float
+ 39      average_duty: float
+ 40  
+ 41  
+ 42  @dataclass(frozen=True)
+ 43  class CoolingFit:
+ 44      """Результат апроксимації охолодження законом Ньютона."""
+ 45  
+ 46      time_constant: float
+ 47      determination: float
+ 48  
+ 49  
+ 50  def analyze_run(
+ 51      samples: Sequence[Measurement],
+ 52      voltage: float,
+ 53      target: float,
+ 54      settling_band: float,
+ 55  ) -> RunMetrics:
+ 56      """Обчислює всі показники випробування за його вимірюваннями."""
+ 57      if len(samples) < MIN_SAMPLES:
+ 58          raise ConflictError("not_enough_data")
+ 59      duration = samples[-1].elapsed_seconds - samples[0].elapsed_seconds
+ 60      if duration <= 0:
+ 61          raise ConflictError("not_enough_data")
+ 62  
+ 63      settling = find_settling_time(samples, target, settling_band)
+ 64      steady = select_steady_samples(samples, settling)
+ 65      temperatures = [item.temperature for item in steady]
+ 66      mean = sum(temperatures) / len(temperatures)
+ 67      energy = integrate_energy(samples, voltage)
+ 68      fit = fit_cooling_curve(samples)
+ 69  
+ 70      return RunMetrics(
+ 71          sample_count=len(samples),
+ 72          duration_seconds=duration,
+ 73          energy_wh=energy,
+ 74          average_power=energy * SECONDS_PER_HOUR / duration,
+ 75          mean_temperature=mean,
+ 76          temperature_deviation=root_mean_square(temperatures, mean),
+ 77          tracking_error=root_mean_square(temperatures, target),
+ 78          peak_temperature=max(item.temperature for item in samples),
+ 79          settling_seconds=settling,
+ 80          time_constant_seconds=fit.time_constant if fit else None,
+ 81          determination=fit.determination if fit else None,
+ 82          min_condensation_margin=min(
+ 83              condensation_margin(item.temperature, item.humidity) for item in samples
+ 84          ),
+ 85          average_duty=sum(item.duty for item in samples) / len(samples),
+ 86      )
+ 87  
+ 88  
+ 89  def integrate_energy(samples: Sequence[Measurement], voltage: float) -> float:
+ 90      """Інтегрує потужність методом трапецій і повертає енергію у Вт·год."""
+ 91      ampere_seconds = 0.0
+ 92      for previous, current in zip(samples, samples[1:]):
+ 93          interval = current.elapsed_seconds - previous.elapsed_seconds
+ 94          ampere_seconds += (previous.current + current.current) / 2 * interval
+ 95      return voltage * ampere_seconds / SECONDS_PER_HOUR
+ 96  
+ 97  
+ 98  def root_mean_square(values: Sequence[float], reference: float) -> float:
+ 99      """Обчислює середньоквадратичне відхилення значень від опорного."""
+100      return math.sqrt(sum((value - reference) ** 2 for value in values) / len(values))
+101  
+102  
+103  def find_settling_time(
+104      samples: Sequence[Measurement], target: float, band: float
+105  ) -> float | None:
+106      """Знаходить момент, після якого температура не виходить за межі смуги."""
+107      settled_from = None
+108      for item in reversed(samples):
+109          if abs(item.temperature - target) > band:
+110              break
+111          settled_from = item.elapsed_seconds
+112      if settled_from is None:
+113          return None
+114      return settled_from - samples[0].elapsed_seconds
+115  
+116  
+117  def select_steady_samples(
+118      samples: Sequence[Measurement], settling: float | None
+119  ) -> Sequence[Measurement]:
+120      """Виділяє усталену ділянку; без неї береться друга половина запису."""
+121      if settling is None:
+122          return samples[len(samples) // 2 :]
+123      start = samples[0].elapsed_seconds + settling
+124      return [item for item in samples if item.elapsed_seconds >= start]
+125  
+126  
+127  def fit_cooling_curve(samples: Sequence[Measurement]) -> CoolingFit | None:
+128      """Оцінює сталу часу охолодження методом найменших квадратів.
+129  
+130      За законом Ньютона T(t) = Tк + (T0 - Tк) * exp(-t / tau), тому залежність
+131      ln((T - Tк) / (T0 - Tк)) від часу є прямою з нахилом -1 / tau.
+132      """
+133      tail = samples[-max(1, len(samples) // TAIL_DIVISOR) :]
+134      final_temperature = sum(item.temperature for item in tail) / len(tail)
+135      total_drop = samples[0].temperature - final_temperature
+136      if total_drop < MIN_TEMPERATURE_DROP:
+137          return None
+138      threshold = total_drop * (1 - REGRESSION_DROP_SHARE)
+139      points = []
+140      for item in samples:
+141          excess = item.temperature - final_temperature
+142          if excess <= threshold:
+143              break
+144          points.append(
+145              (
+146                  item.elapsed_seconds - samples[0].elapsed_seconds,
+147                  math.log(excess / total_drop),
+148              )
+149          )
+150      if len(points) < MIN_REGRESSION_POINTS:
+151          return None
+152      return _regress_exponent(points)
+153  
+154  
+155  def _regress_exponent(points: Sequence[tuple[float, float]]) -> CoolingFit | None:
+156      """Будує лінійну регресію та обчислює коефіцієнт детермінації."""
+157      count = len(points)
+158      mean_x = sum(x for x, _ in points) / count
+159      mean_y = sum(y for _, y in points) / count
+160      covariance = sum((x - mean_x) * (y - mean_y) for x, y in points)
+161      variance_x = sum((x - mean_x) ** 2 for x, _ in points)
+162      variance_y = sum((y - mean_y) ** 2 for _, y in points)
+163      if variance_x == 0 or variance_y == 0:
+164          return None
+165      slope = covariance / variance_x
+166      if slope >= 0:
+167          return None
+168      return CoolingFit(
+169          time_constant=-1 / slope,
+170          determination=covariance**2 / (variance_x * variance_y),
+171      )
+
+Файл coolbench/services/recommendation.py:
+  1  """Порівняння профілів і вибір найкращого режиму охолодження."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import math
+  6  from collections.abc import Sequence
+  7  from dataclasses import dataclass
+  8  
+  9  from .thermal_analysis import RunMetrics
+ 10  
+ 11  # Критичні значення розподілу Стьюдента для довірчої ймовірності 95 %.
+ 12  STUDENT_95 = (
+ 13      12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+ 14      2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
+ 15      2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042,
+ 16  )  # fmt: skip
+ 17  NORMAL_95 = 1.960
+ 18  
+ 19  
+ 20  @dataclass(frozen=True)
+ 21  class Weights:
+ 22      """Вагові коефіцієнти критеріїв, нормовані до одиничної суми."""
+ 23  
+ 24      power: float
+ 25      error: float
+ 26      settling: float
+ 27      peak: float
+ 28  
+ 29      @classmethod
+ 30      def from_settings(cls, settings: dict[str, float]) -> Weights:
+ 31          raw = [
+ 32              settings[f"weight_{name}"] for name in ("power", "error", "settling", "peak")
+ 33          ]
+ 34          total = sum(raw)
+ 35          if total == 0:
+ 36              # Нульові ваги означають, що всі критерії однаково важливі.
+ 37              return cls(0.25, 0.25, 0.25, 0.25)
+ 38          return cls(*(value / total for value in raw))
+ 39  
+ 40  
+ 41  @dataclass(frozen=True)
+ 42  class ProfileSummary:
+ 43      """Усереднені показники всіх випробувань одного профілю."""
+ 44  
+ 45      profile_id: int
+ 46      profile_name: str
+ 47      run_count: int
+ 48      power: float
+ 49      power_interval: float | None
+ 50      error: float
+ 51      settling: float
+ 52      peak: float
+ 53  
+ 54  
+ 55  @dataclass(frozen=True)
+ 56  class RankedProfile:
+ 57      """Профіль з інтегральною оцінкою від 0 (найгірша) до 1 (найкраща)."""
+ 58  
+ 59      summary: ProfileSummary
+ 60      score: float
+ 61      is_pareto_optimal: bool
+ 62      saving_percent: float
+ 63  
+ 64  
+ 65  def confidence_interval(values: Sequence[float]) -> float | None:
+ 66      """Повертає половину ширини 95-відсоткового довірчого інтервалу."""
+ 67      count = len(values)
+ 68      if count < 2:
+ 69          return None
+ 70      mean = sum(values) / count
+ 71      variance = sum((value - mean) ** 2 for value in values) / (count - 1)
+ 72      degrees = count - 1
+ 73      quantile = STUDENT_95[degrees - 1] if degrees <= len(STUDENT_95) else NORMAL_95
+ 74      return quantile * math.sqrt(variance / count)
+ 75  
+ 76  
+ 77  def summarize_profile(
+ 78      profile_id: int, profile_name: str, metrics: Sequence[RunMetrics]
+ 79  ) -> ProfileSummary:
+ 80      """Усереднює показники повторних випробувань."""
+ 81      count = len(metrics)
+ 82      powers = [item.average_power for item in metrics]
+ 83      # Якщо режим не усталився, штрафом є повна тривалість випробування.
+ 84      settlings = [
+ 85          item.duration_seconds if item.settling_seconds is None else item.settling_seconds
+ 86          for item in metrics
+ 87      ]
+ 88      return ProfileSummary(
+ 89          profile_id=profile_id,
+ 90          profile_name=profile_name,
+ 91          run_count=count,
+ 92          power=sum(powers) / count,
+ 93          power_interval=confidence_interval(powers),
+ 94          error=sum(item.tracking_error for item in metrics) / count,
+ 95          settling=sum(settlings) / count,
+ 96          peak=sum(item.peak_temperature for item in metrics) / count,
+ 97      )
+ 98  
+ 99  
+100  def rank_profiles(
+101      summaries: Sequence[ProfileSummary], weights: Weights
+102  ) -> list[RankedProfile]:
+103      """Упорядковує профілі за зваженою сумою нормованих критеріїв."""
+104      if not summaries:
+105          return []
+106      penalties = [0.0] * len(summaries)
+107      for criterion in ("power", "error", "settling", "peak"):
+108          normalized = _normalize([getattr(item, criterion) for item in summaries])
+109          weight = getattr(weights, criterion)
+110          penalties = [
+111              total + weight * value for total, value in zip(penalties, normalized)
+112          ]
+113  
+114      highest_power = max(item.power for item in summaries)
+115      ranked = [
+116          RankedProfile(
+117              summary=summary,
+118              score=1 - penalty,
+119              is_pareto_optimal=_is_pareto_optimal(summary, summaries),
+120              saving_percent=_saving_percent(summary.power, highest_power),
+121          )
+122          for summary, penalty in zip(summaries, penalties)
+123      ]
+124      return sorted(ranked, key=lambda item: item.score, reverse=True)
+125  
+126  
+127  def _normalize(values: Sequence[float]) -> list[float]:
+128      """Мінімаксне нормування: 0 відповідає найкращому значенню, 1 — найгіршому."""
+129      lowest, highest = min(values), max(values)
+130      if math.isclose(lowest, highest):
+131          return [0.0] * len(values)
+132      return [(value - lowest) / (highest - lowest) for value in values]
+133  
+134  
+135  def _is_pareto_optimal(
+136      candidate: ProfileSummary, summaries: Sequence[ProfileSummary]
+137  ) -> bool:
+138      """Перевіряє, що жоден профіль не кращий водночас за енергією та точністю."""
+139      return not any(
+140          other.power <= candidate.power
+141          and other.error <= candidate.error
+142          and (other.power < candidate.power or other.error < candidate.error)
+143          for other in summaries
+144      )
+145  
+146  
+147  def _saving_percent(power: float, highest_power: float) -> float:
+148      return 0.0 if highest_power == 0 else (1 - power / highest_power) * 100
+
+
+В.2 Адміністрування
+
+Файл coolbench/api/admin.py:
+  1  """Адміністрування: користувачі, параметри, журнал, копії, сертифікат."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  from flask import Blueprint, current_app, g, request
+  6  from sqlalchemy import func, select
+  7  
+  8  from ..database import get_session
+  9  from ..errors import ConflictError, ValidationError
+ 10  from ..i18n import alphabetical_key
+ 11  from ..models import Alert, AuditRecord, Measurement, Role, Stand, TestRun, User
+ 12  from ..security import require_role
+ 13  from ..serializers import audit_to_dict, user_to_dict
+ 14  from ..services.audit import record_action
+ 15  from ..services.backup import create_backup, list_backups, restore_backup
+ 16  from ..services.certificates import describe_certificate, issue_self_signed
+ 17  from ..services.settings import load_settings, save_setting
+ 18  from ..services.transfer import export_configuration, import_configuration
+ 19  from ..validation import RequestData
+ 20  from .common import get_or_404, paginate
+ 21  
+ 22  blueprint = Blueprint("admin", __name__, url_prefix="/admin")
+ 23  
+ 24  COUNTED_MODELS = {
+ 25      "users": User,
+ 26      "stands": Stand,
+ 27      "runs": TestRun,
+ 28      "measurements": Measurement,
+ 29      "alerts": Alert,
+ 30  }
+ 31  
+ 32  
+ 33  def ensure_administrator_remains(user: User) -> None:
+ 34      """Не дозволяє залишити систему без активного адміністратора."""
+ 35      if user.role != Role.ADMINISTRATOR.value or not user.is_active:
+ 36          return
+ 37      active = get_session().scalar(
+ 38          select(func.count())
+ 39          .select_from(User)
+ 40          .where(User.role == Role.ADMINISTRATOR.value, User.is_active.is_(True))
+ 41      )
+ 42      if active <= 1:
+ 43          raise ConflictError("last_administrator")
+ 44  
+ 45  
+ 46  @blueprint.get("/users")
+ 47  @require_role(Role.ADMINISTRATOR)
+ 48  def list_users():
+ 49      users = get_session().scalars(select(User)).all()
+ 50      ordered = sorted(users, key=lambda user: alphabetical_key(user.full_name))
+ 51      return {"items": [user_to_dict(user) for user in ordered]}
+ 52  
+ 53  
+ 54  @blueprint.patch("/users/<int:user_id>")
+ 55  @require_role(Role.ADMINISTRATOR)
+ 56  def update_user(user_id: int):
+ 57      user = get_or_404(User, user_id)
+ 58      data = RequestData.from_request()
+ 59      role = data.choice("role", [role.value for role in Role], user.role)
+ 60      is_active = data.boolean("is_active", user.is_active)
+ 61      if role != Role.ADMINISTRATOR.value or not is_active:
+ 62          ensure_administrator_remains(user)
+ 63      user.role = role
+ 64      user.is_active = is_active
+ 65      record_action(get_session(), g.user, "update_access", "user", user.id)
+ 66      get_session().commit()
+ 67      return user_to_dict(user)
+ 68  
+ 69  
+ 70  @blueprint.delete("/users/<int:user_id>")
+ 71  @require_role(Role.ADMINISTRATOR)
+ 72  def delete_user(user_id: int):
+ 73      session = get_session()
+ 74      user = get_or_404(User, user_id)
+ 75      ensure_administrator_remains(user)
+ 76      author = None if g.user is user else g.user
+ 77      record_action(session, author, "delete", "user", user_id)
+ 78      session.delete(user)
+ 79      session.commit()
+ 80      return "", 204
+ 81  
+ 82  
+ 83  @blueprint.get("/settings")
+ 84  @require_role(Role.ADMINISTRATOR)
+ 85  def read_settings():
+ 86      return load_settings(get_session())
+ 87  
+ 88  
+ 89  @blueprint.patch("/settings")
+ 90  @require_role(Role.ADMINISTRATOR)
+ 91  def update_settings():
+ 92      payload = request.get_json(silent=True)
+ 93      data = RequestData(payload)
+ 94      session = get_session()
+ 95      for key in payload:
+ 96          save_setting(session, key, data.number(key))
+ 97          record_action(session, g.user, "update", "setting", key)
+ 98      session.commit()
+ 99      return load_settings(session)
+100  
+101  
+102  @blueprint.get("/audit")
+103  @require_role(Role.ADMINISTRATOR)
+104  def list_audit():
+105      statement = select(AuditRecord).order_by(AuditRecord.id.desc())
+106      if request.args.get("action"):
+107          statement = statement.where(AuditRecord.action == request.args["action"])
+108      return paginate(statement, audit_to_dict)
+109  
+110  
+111  @blueprint.get("/statistics")
+112  @require_role(Role.ADMINISTRATOR)
+113  def read_statistics():
+114      session = get_session()
+115      return {
+116          name: session.scalar(select(func.count()).select_from(model))
+117          for name, model in COUNTED_MODELS.items()
+118      }
+119  
+120  
+121  @blueprint.get("/backups")
+122  @require_role(Role.ADMINISTRATOR)
+123  def read_backups():
+124      return {"items": list_backups(current_app.config["COOLBENCH"].backup_dir)}
+125  
+126  
+127  @blueprint.post("/backups")
+128  @require_role(Role.ADMINISTRATOR)
+129  def make_backup():
+130      session = get_session()
+131      record_action(session, g.user, "backup", "database")
+132      session.commit()
+133      path = create_backup(
+134          current_app.extensions["engine"], current_app.config["COOLBENCH"].backup_dir
+135      )
+136      return {"name": path.name, "size_bytes": path.stat().st_size}, 201
+137  
+138  
+139  @blueprint.post("/backups/<name>/restore")
+140  @require_role(Role.ADMINISTRATOR)
+141  def restore_database(name: str):
+142      # Перед заміною вмісту бази сеанс потрібно від'єднати від неї.
+143      get_session().close()
+144      safety_copy = restore_backup(
+145          current_app.extensions["engine"],
+146          current_app.config["COOLBENCH"].backup_dir,
+147          name,
+148      )
+149      session = get_session()
+150      # Користувач, який відновлює дані, може бути відсутнім у старій копії.
+151      record_action(session, session.get(User, g.user.id), "restore", "database", name)
+152      session.commit()
+153      return {"restored": name, "safety_copy": safety_copy.name}
+154  
+155  
+156  @blueprint.get("/export")
+157  @require_role(Role.ADMINISTRATOR)
+158  def export_data():
+159      return export_configuration(get_session())
+160  
+161  
+162  @blueprint.post("/import")
+163  @require_role(Role.ADMINISTRATOR)
+164  def import_data():
+165      session = get_session()
+166      result = import_configuration(session, request.get_json(silent=True), g.user)
+167      record_action(session, g.user, "import", "configuration")
+168      session.commit()
+169      return result
+170  
+171  
+172  @blueprint.get("/certificate")
+173  @require_role(Role.ADMINISTRATOR)
+174  def read_certificate():
+175      return describe_certificate(current_app.config["COOLBENCH"].certificate_path)
+176  
+177  
+178  @blueprint.post("/certificate")
+179  @require_role(Role.ADMINISTRATOR)
+180  def renew_certificate():
+181      host = RequestData.from_request().text("host", "localhost", max_length=64)
+182      if not host.isascii() or not host.replace("-", "").replace(".", "").isalnum():
+183          raise ValidationError("field_invalid", field="host")
+184      path = current_app.config["COOLBENCH"].certificate_path
+185      issue_self_signed(path, host)
+186      record_action(get_session(), g.user, "renew", "certificate", host)
+187      get_session().commit()
+188      return {**describe_certificate(path), "restart_required": True}, 201
+
+Файл coolbench/services/transfer.py:
+  1  """Експорт та імпорт налаштувань, профілів і вимірювань."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import csv
+  6  import io
+  7  from collections.abc import Iterable
+  8  
+  9  from sqlalchemy import select
+ 10  from sqlalchemy.orm import Session
+ 11  
+ 12  from ..api.profiles import NUMERIC_FIELDS, apply_profile_fields
+ 13  from ..errors import ValidationError
+ 14  from ..models import CoolingProfile, Measurement, User
+ 15  from ..validation import RequestData
+ 16  from .settings import load_settings, save_setting
+ 17  
+ 18  FORMAT_VERSION = 1
+ 19  MAX_IMPORTED_PROFILES = 500
+ 20  CSV_COLUMNS = (
+ 21      "sequence",
+ 22      "elapsed_seconds",
+ 23      "temperature",
+ 24      "humidity",
+ 25      "current",
+ 26      "fan_rpm",
+ 27      "duty",
+ 28  )
+ 29  # Кодування Windows-1251 потрібне для старих версій табличних процесорів.
+ 30  CSV_ENCODINGS = {"utf-8": "utf-8-sig", "windows-1251": "cp1251"}
+ 31  
+ 32  
+ 33  def export_configuration(session: Session) -> dict:
+ 34      """Готує параметри системи та профілі до перенесення."""
+ 35      fields = ("name", "mode", *NUMERIC_FIELDS)
+ 36      profiles = session.scalars(select(CoolingProfile).order_by(CoolingProfile.id))
+ 37      return {
+ 38          "format_version": FORMAT_VERSION,
+ 39          "settings": load_settings(session),
+ 40          "profiles": [
+ 41              {field: getattr(profile, field) for field in fields} for profile in profiles
+ 42          ],
+ 43      }
+ 44  
+ 45  
+ 46  def import_configuration(session: Session, payload: object, author: User) -> dict:
+ 47      """Імпортує параметри та нові профілі; наявні профілі не змінюються."""
+ 48      data = RequestData(payload)
+ 49      if data.integer("format_version") != FORMAT_VERSION:
+ 50          raise ValidationError("import_invalid")
+ 51      settings = payload.get("settings", {})
+ 52      if not isinstance(settings, dict):
+ 53          raise ValidationError("import_invalid")
+ 54      reader = RequestData(settings)
+ 55      for key in settings:
+ 56          save_setting(session, key, reader.number(key))
+ 57  
+ 58      known = set(session.scalars(select(CoolingProfile.name)))
+ 59      created = 0
+ 60      profiles = (
+ 61          data.items("profiles", max_items=MAX_IMPORTED_PROFILES)
+ 62          if payload.get("profiles")
+ 63          else []
+ 64      )
+ 65      for item in profiles:
+ 66          # Імпортований профіль є чернеткою та потребує окремого погодження.
+ 67          profile = CoolingProfile(author_id=author.id)
+ 68          apply_profile_fields(item, profile)
+ 69          if profile.name not in known:
+ 70              known.add(profile.name)
+ 71              session.add(profile)
+ 72              created += 1
+ 73      return {"settings": len(settings), "profiles_created": created}
+ 74  
+ 75  
+ 76  def measurements_to_csv(rows: Iterable[Measurement], encoding: str) -> bytes:
+ 77      """Формує CSV-файл у вибраній кодовій таблиці."""
+ 78      if encoding not in CSV_ENCODINGS:
+ 79          raise ValidationError("field_invalid", field="encoding")
+ 80      buffer = io.StringIO(newline="")
+ 81      writer = csv.writer(buffer, delimiter=";")
+ 82      writer.writerow(CSV_COLUMNS)
+ 83      for row in rows:
+ 84          writer.writerow([getattr(row, column) for column in CSV_COLUMNS])
+ 85      return buffer.getvalue().encode(CSV_ENCODINGS[encoding])
+
+Файл coolbench/services/certificates.py:
+  1  """Керування сертифікатом TLS серверної частини."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import ipaddress
+  6  from datetime import datetime, timedelta, timezone
+  7  from pathlib import Path
+  8  
+  9  from cryptography import x509
+ 10  from cryptography.hazmat.primitives import hashes, serialization
+ 11  from cryptography.hazmat.primitives.asymmetric import ec
+ 12  from cryptography.x509.oid import NameOID
+ 13  
+ 14  VALIDITY_DAYS = 365
+ 15  
+ 16  
+ 17  def key_path_for(certificate_path: Path) -> Path:
+ 18      return certificate_path.with_suffix(".key")
+ 19  
+ 20  
+ 21  def issue_self_signed(certificate_path: Path, host: str = "localhost") -> None:
+ 22      """Випускає самопідписаний сертифікат для локального розгортання."""
+ 23      private_key = ec.generate_private_key(ec.SECP256R1())
+ 24      name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
+ 25      now = datetime.now(timezone.utc)
+ 26      alternative_names = x509.SubjectAlternativeName(
+ 27          [x509.DNSName(host), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+ 28      )
+ 29      certificate = (
+ 30          x509.CertificateBuilder()
+ 31          .subject_name(name)
+ 32          .issuer_name(name)
+ 33          .public_key(private_key.public_key())
+ 34          .serial_number(x509.random_serial_number())
+ 35          .not_valid_before(now - timedelta(minutes=5))
+ 36          .not_valid_after(now + timedelta(days=VALIDITY_DAYS))
+ 37          .add_extension(alternative_names, critical=False)
+ 38          .sign(private_key, hashes.SHA256())
+ 39      )
+ 40      key_path_for(certificate_path).write_bytes(
+ 41          private_key.private_bytes(
+ 42              serialization.Encoding.PEM,
+ 43              serialization.PrivateFormat.PKCS8,
+ 44              serialization.NoEncryption(),
+ 45          )
+ 46      )
+ 47      certificate_path.write_bytes(
+ 48          certificate.public_bytes(serialization.Encoding.PEM)
+ 49      )
+ 50  
+ 51  
+ 52  def describe_certificate(certificate_path: Path) -> dict:
+ 53      """Повертає відомості про чинний сертифікат або про його відсутність."""
+ 54      if not certificate_path.is_file():
+ 55          return {"installed": False}
+ 56      certificate = x509.load_pem_x509_certificate(certificate_path.read_bytes())
+ 57      expires = certificate.not_valid_after_utc
+ 58      return {
+ 59          "installed": True,
+ 60          "subject": certificate.subject.rfc4514_string(),
+ 61          "issuer": certificate.issuer.rfc4514_string(),
+ 62          "valid_from": certificate.not_valid_before_utc.isoformat(),
+ 63          "valid_to": expires.isoformat(),
+ 64          "days_left": (expires - datetime.now(timezone.utc)).days,
+ 65          "sha256": certificate.fingerprint(hashes.SHA256()).hex(),
+ 66      }
+
+
+В.3 Тести математичного оброблення
+
+Файл tests/test_analysis.py:
+  1  """Тести математичних методів і аналітичних запитів."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import math
+  6  import unittest
+  7  
+  8  from coolbench.models import Measurement
+  9  from coolbench.services.psychrometrics import dew_point
+ 10  from coolbench.services.recommendation import (
+ 11      ProfileSummary,
+ 12      Weights,
+ 13      confidence_interval,
+ 14      rank_profiles,
+ 15  )
+ 16  from coolbench.services.thermal_analysis import analyze_run, integrate_energy
+ 17  from tests.helpers import ServerTestCase
+ 18  
+ 19  
+ 20  def make_series(temperature, current=0.5, count=121, step=5.0):
+ 21      return [
+ 22          Measurement(
+ 23              sequence=index,
+ 24              elapsed_seconds=index * step,
+ 25              temperature=temperature(index * step),
+ 26              humidity=40.0,
+ 27              current=current,
+ 28              fan_rpm=1500,
+ 29              duty=60.0,
+ 30          )
+ 31          for index in range(count)
+ 32      ]
+ 33  
+ 34  
+ 35  class FormulaTests(unittest.TestCase):
+ 36      def test_dew_point_matches_reference_value(self):
+ 37          # Довідкове значення для 25 °C і 60 % становить 16,7 °C.
+ 38          self.assertAlmostEqual(dew_point(25, 60), 16.7, places=1)
+ 39  
+ 40      def test_energy_of_constant_load(self):
+ 41          series = make_series(lambda _: 30.0, current=0.5, count=721)
+ 42          # 12 В * 0,5 А * 1 год = 6 Вт·год.
+ 43          self.assertAlmostEqual(integrate_energy(series, 12.0), 6.0)
+ 44  
+ 45      def test_time_constant_is_recovered(self):
+ 46          series = make_series(lambda time: 35 + 15 * math.exp(-time / 60))
+ 47          metrics = analyze_run(series, 12.0, target=35.0, settling_band=1.0)
+ 48          self.assertAlmostEqual(metrics.time_constant_seconds, 60, delta=1)
+ 49          self.assertGreater(metrics.determination, 0.999)
+ 50          # Теоретично 60 * ln(15) = 162,5 с; крок вимірювань становить 5 с.
+ 51          self.assertAlmostEqual(metrics.settling_seconds, 165)
+ 52  
+ 53      def test_unsettled_run_has_no_settling_time(self):
+ 54          metrics = analyze_run(make_series(lambda _: 50.0), 12.0, 35.0, 1.0)
+ 55          self.assertIsNone(metrics.settling_seconds)
+ 56          self.assertIsNone(metrics.time_constant_seconds)
+ 57          self.assertAlmostEqual(metrics.tracking_error, 15)
+ 58  
+ 59      def test_confidence_interval(self):
+ 60          # s = 1, n = 3, t = 4,303: 4,303 / sqrt(3) = 2,484.
+ 61          self.assertAlmostEqual(confidence_interval([1, 2, 3]), 2.484, places=3)
+ 62          self.assertIsNone(confidence_interval([1]))
+ 63  
+ 64      def test_ranking_and_pareto_front(self):
+ 65          summaries = [
+ 66              ProfileSummary(1, "економний", 1, 1.0, None, 2.0, 100, 50),
+ 67              ProfileSummary(2, "точний", 1, 2.0, None, 1.0, 100, 50),
+ 68              ProfileSummary(3, "невдалий", 1, 3.0, None, 3.0, 200, 60),
+ 69          ]
+ 70          ranking = rank_profiles(summaries, Weights(0.7, 0.1, 0.1, 0.1))
+ 71          self.assertEqual([item.summary.profile_id for item in ranking], [1, 2, 3])
+ 72          self.assertEqual(
+ 73              [item.is_pareto_optimal for item in ranking], [True, True, False]
+ 74          )
+ 75          self.assertAlmostEqual(ranking[-1].score, 0)
+ 76  
+ 77  
+ 78  class AnalyticsApiTests(ServerTestCase):
+ 79      def test_recommendation_prefers_efficient_profile(self):
+ 80          self.complete_run(1, current=0.9, final_temperature=30)
+ 81          self.complete_run(3, current=0.3, final_temperature=35)
+ 82          path = "/analytics/stands/1/recommendation"
+ 83          result = self.request("GET", path, "operator").json
+ 84          best = result["ranking"][0]
+ 85          self.assertEqual(best["profile_name"], "ПІД-регулятор")
+ 86          self.assertAlmostEqual(best["saving_percent"], 66.7)
+ 87          self.assertIn("ПІД-регулятор", result["explanation"][0])
+ 88  
+ 89      def test_metrics_use_imperial_units(self):
+ 90          run_id = self.complete_run(3, current=0.3, final_temperature=35)
+ 91          self.request("PATCH", "/auth/me", "operator", {"unit_system": "imperial"})
+ 92          metrics = self.request("GET", f"/runs/{run_id}/metrics", "operator").json
+ 93          self.assertEqual(metrics["temperature_unit"], "°F")
+ 94          self.assertAlmostEqual(metrics["peak_temperature"], 122.0)
+ 95  
+ 96      def test_csv_export_supports_code_pages(self):
+ 97          run_id = self.complete_run(3, current=0.3, final_temperature=35)
+ 98          path = f"/runs/{run_id}/measurements.csv"
+ 99          self.assertTrue(self.request("GET", path).data.startswith(b"\xef\xbb\xbf"))
+100          legacy = self.request("GET", f"{path}?encoding=windows-1251").data
+101          self.assertTrue(legacy.startswith(b"sequence;"))
+102  
+103  
+104  if __name__ == "__main__":
+105      unittest.main()
+

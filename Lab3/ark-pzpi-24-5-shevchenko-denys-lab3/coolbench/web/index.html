@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CoolBench</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <strong>CoolBench</strong>
+    <span id="user-name"></span>
+    <button id="locale" type="button">EN</button>
+    <button id="units" type="button" hidden>°C / °F</button>
+    <button id="my-data" type="button" data-text="myData" hidden></button>
+    <button id="logout" type="button" data-text="logout" hidden></button>
+  </header>
+
+  <p id="message" role="status"></p>
+
+  <form id="login">
+    <h1 data-text="signIn"></h1>
+    <label><span data-text="email"></span>
+      <input name="email" type="email" autocomplete="username" required></label>
+    <label><span data-text="password"></span>
+      <input name="password" type="password" autocomplete="current-password" required></label>
+    <button data-text="signIn"></button>
+  </form>
+
+  <main id="workspace" hidden>
+    <section>
+      <h2 data-text="profiles"></h2>
+      <form id="profile-editor" class="fields" hidden>
+        <label><span data-text="name"></span>
+          <input name="name" minlength="2" maxlength="100" required></label>
+        <label><span data-text="mode"></span><select name="mode"></select></label>
+        <label><span data-text="target_temperature"></span>
+          <input name="target_temperature" type="number" min="15" max="60" step="any" value="35"></label>
+        <label data-mode="fixed"><span data-text="fixed_duty"></span>
+          <input name="fixed_duty" type="number" min="0" max="100" step="any" value="100"></label>
+        <label data-mode="hysteresis"><span data-text="hysteresis_band"></span>
+          <input name="hysteresis" type="number" min="0.1" max="10" step="any" value="1"></label>
+        <label data-mode="pid">Kp
+          <input name="kp" type="number" min="0" max="1000" step="any" value="12"></label>
+        <label data-mode="pid">Ki
+          <input name="ki" type="number" min="0" max="100" step="any" value="0.15"></label>
+        <label data-mode="pid">Kd
+          <input name="kd" type="number" min="0" max="1000" step="any" value="5"></label>
+        <label><span data-text="min_duty"></span>
+          <input name="min_duty" type="number" min="0" max="100" step="any" value="0"></label>
+        <label><span data-text="max_duty"></span>
+          <input name="max_duty" type="number" min="0" max="100" step="any" value="100"></label>
+        <button data-text="createProfile"></button>
+      </form>
+      <table><thead><tr>
+        <th data-text="name"></th><th data-text="mode"></th>
+        <th data-text="temperature"></th><th data-text="status"></th><th></th>
+      </tr></thead><tbody id="profiles"></tbody></table>
+    </section>
+    <section>
+      <h2 data-text="newRun"></h2>
+      <form id="plan" class="fields">
+        <label><span data-text="stand"></span><select name="stand_id"></select></label>
+        <label><span data-text="profile"></span><select name="profile_id"></select></label>
+        <label><span data-text="duration"></span>
+          <input name="duration_seconds" type="number" min="60" max="86400" value="600"></label>
+        <button data-text="start"></button>
+      </form>
+    </section>
+    <section>
+      <h2 data-text="runs"></h2>
+      <table><thead><tr>
+        <th>№</th><th data-text="stand"></th><th data-text="profile"></th>
+        <th data-text="status"></th><th data-text="created"></th><th></th>
+      </tr></thead><tbody id="runs"></tbody></table>
+    </section>
+    <section>
+      <h2 id="chart-title" data-text="chart"></h2>
+      <canvas id="chart" width="900" height="300"></canvas>
+      <dl id="metrics"></dl>
+    </section>
+    <section>
+      <h2 data-text="comparison"></h2>
+      <button id="recommend" type="button" data-text="compare"></button>
+      <ul id="explanation"></ul>
+      <table><thead><tr>
+        <th data-text="profile"></th><th data-text="score"></th><th data-text="power"></th>
+        <th data-text="error"></th><th data-text="settling"></th><th data-text="saving"></th>
+        <th data-text="pareto"></th>
+      </tr></thead><tbody id="ranking"></tbody></table>
+    </section>
+    <section>
+      <h2 data-text="alerts"></h2>
+      <ul id="alerts"></ul>
+    </section>
+    <section id="admin" hidden>
+      <h2 data-text="administration"></h2>
+      <h3 data-text="users"></h3>
+      <table><tbody id="users"></tbody></table>
+      <h3 data-text="settings"></h3>
+      <form id="settings" class="fields"></form>
+      <h3 data-text="backups"></h3>
+      <button id="backup" type="button" data-text="createBackup"></button>
+      <table><tbody id="backups"></tbody></table>
+      <h3 data-text="certificate"></h3>
+      <p id="certificate"></p>
+      <h3 data-text="audit"></h3>
+      <table><tbody id="audit"></tbody></table>
+    </section>
+  </main>
+</body>
+</html>
