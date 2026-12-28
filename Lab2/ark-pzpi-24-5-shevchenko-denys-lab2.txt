@@ -1,0 +1,1072 @@
+Міністерство освіти і науки України
+Харківський національний університет радіоелектроніки
+
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+
+
+
+ЗВІТ
+до лабораторної роботи № 2
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Програмна система оптимізації режимів охолодження на сенсорному вентиляційному стенді. Розроблення бази даних і програмного інтерфейсу серверної частини»
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-5
+Шевченко Денис Біролович
+
+Перевірив
+[посада викладача]
+[прізвище, ім’я, по батькові викладача лабораторних занять]
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Історію змін документа наведено в таблиці 1.1.
+Таблиця 1.1 — Історія змін звіту
+№ | Дата | Версія звіту | Опис змін
+1 | 25.12.2026 | 0.1 | Описано інженерні рішення та структуру бази даних
+2 | 25.12.2026 | 0.9 | Додано специфікацію програмного інтерфейсу та фрагменти коду
+3 | 25.12.2026 | 1.0 | Додано результати перевірки та хронологію відеозапису
+
+
+2 ЗАВДАННЯ
+
+Мета роботи — розробити базу даних для серверної частини системи CoolBench та програмний інтерфейс, через який із нею взаємодіють клієнти.
+Для досягнення мети потрібно виконати такі завдання:
+- визначити ролі користувачів і прецеденти серверної частини;
+- побудувати ER-модель і фізичну структуру бази даних, перевірити її нормалізацію;
+- реалізувати взаємодію сервера з базою даних;
+- розробити та описати програмний інтерфейс;
+- перевірити роботу серверної частини автоматизованими тестами.
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+
+3.1 Інженерні рішення
+
+Серверну частину створено мовою Python 3.12 із використанням бібліотек Flask [1] та SQLAlchemy [2]. Програмний інтерфейс побудовано за принципами REST: ресурси мають власні адреси, дії визначає метод HTTP, а дані передаються у форматі JSON.
+Код поділено на шари, які мають різні обов’язки:
+- api — приймання запитів, перевірка прав і формування відповідей;
+- services — правила предметної області, незалежні від HTTP;
+- models — таблиці бази даних та їх обмеження;
+- validation, errors, security, i18n — спільні засоби перевірки, повідомлень, захисту та перекладу.
+Такий поділ дає змогу змінювати правила предметної області без зміни адрес інтерфейсу. Усі шляхи мають префікс /api/v1, тому несумісну версію можна буде додати без порушення роботи наявних клієнтів.
+Для першої версії обрано СКБД SQLite, бо вона не потребує окремого сервера. Доступ до даних виконується через об’єктно-реляційне відображення, яке підтримує й інші СКБД. Обмеження зовнішніх ключів у SQLite вмикаються окремо для кожного з’єднання.
+
+3.2 Прецеденти серверної частини
+
+Діаграму прецедентів показано на рисунку 3.1. Користувачі мають три ролі: оператор, інженер та адміністратор. Кожна наступна роль охоплює права попередньої. Окремою дійовою особою є IoT-пристрій.
+Рисунок 3.1 — Діаграма прецедентів серверної частини
+
+Прецеденти аналізу та адміністрування показано для повноти, їх реалізацію описано в лабораторній роботі № 3. У цій роботі реалізовано облікові записи, стенди, профілі, випробування, приймання вимірювань і сповіщення.
+
+3.3 Модель даних
+
+Сутності предметної області та зв’язки між ними показано на рисунку 3.2.
+Рисунок 3.2 — ER-діаграма даних
+
+Центральною сутністю є випробування. Воно пов’язує стенд і профіль охолодження та містить багато вимірювань. Один стенд і один профіль можуть брати участь у багатьох випробуваннях, а сповіщення належить одному випробуванню.
+Фізичну структуру бази наведено на рисунку Б.1 в додатку Б. Вона містить вісім таблиць, призначення яких описано в таблиці 3.1.
+Таблиця 3.1 — Таблиці бази даних
+Таблиця | Призначення | Основні обмеження
+users | Облікові записи, ролі, мова, одиниці, часовий пояс, згода | Унікальна електронна адреса
+stands | Стенди та геші ключів пристроїв | Унікальний серійний номер
+cooling_profiles | Параметри режимів охолодження | Мінімальний обдув не більший за максимальний
+test_runs | Випробування та їх стани | Тривалість більша за нуль
+measurements | Вимірювання пристрою | Унікальна пара «випробування, номер»
+alerts | Сповіщення про небезпечні стани | Одне сповіщення кожного виду на випробування
+system_settings | Числові параметри системи | Первинний ключ — назва параметра
+audit_records | Журнал дій користувачів | Зберігається після вилучення користувача
+
+Обмеження задано не лише в коді, а й у базі даних. Тому помилка в одному з модулів не призведе до збереження недопустимих значень.
+
+3.4 Нормалізація бази даних
+
+Структуру перевірено на відповідність трьом нормальним формам.
+Перша нормальна форма. Усі атрибути є неподільними, а кожна таблиця має первинний ключ. Вимірювання не зберігаються масивом у записі випробування: кожному відповідає окремий рядок таблиці measurements.
+Друга нормальна форма. Таблиці мають прості первинні ключі, тому часткова залежність від ключа неможлива. Для потенційного складеного ключа (run_id, sequence) таблиці measurements вимогу також виконано: температура, вологість, струм і оберти залежать від обох частин ключа.
+Третя нормальна форма. Неключові атрибути не залежать один від одного. Напруга живлення є властивістю стенда, а цільова температура — профілю, тому вони зберігаються у відповідних таблицях, а не повторюються у випробуваннях. Енергія та середня потужність не зберігаються, бо обчислюються з вимірювань.
+Незмінність результатів минулих випробувань забезпечено тим, що погоджений профіль не можна редагувати. Завдяки цьому немає потреби копіювати його параметри до кожного випробування.
+
+3.5 Взаємодія сервера з базою даних
+
+Кожну таблицю описує окремий клас. Нижче наведено модель вимірювання: обмеження UniqueConstraint не дає зберегти те саме вимірювання двічі.
+  1  class Measurement(Base):
+  2      """Одне вимірювання, передане IoT-пристроєм."""
+  3  
+  4      __tablename__ = "measurements"
+  5      __table_args__ = (
+  6          UniqueConstraint("run_id", "sequence", name="uq_measurements_run_sequence"),
+  7          CheckConstraint("humidity BETWEEN 0 AND 100", name="ck_measurements_humidity"),
+  8          CheckConstraint("duty BETWEEN 0 AND 100", name="ck_measurements_duty"),
+  9          CheckConstraint("current >= 0", name="ck_measurements_current"),
+ 10      )
+ 11  
+ 12      id: Mapped[int] = mapped_column(primary_key=True)
+ 13      run_id: Mapped[int] = mapped_column(ForeignKey("test_runs.id", ondelete="CASCADE"))
+ 14      sequence: Mapped[int] = mapped_column(Integer)
+ 15      elapsed_seconds: Mapped[float] = mapped_column(Float)
+ 16      temperature: Mapped[float] = mapped_column(Float)
+ 17      humidity: Mapped[float] = mapped_column(Float)
+ 18      current: Mapped[float] = mapped_column(Float)
+ 19      fan_rpm: Mapped[int] = mapped_column(Integer)
+ 20      duty: Mapped[float] = mapped_column(Float)
+ 21  
+ 22      run: Mapped[TestRun] = relationship(back_populates="measurements")
+
+Дата й час зберігаються в UTC. SQLite не підтримує часових поясів, тому створено власний тип стовпця, який перетворює значення та відхиляє дату без поясу:
+  1  class UtcDateTime(TypeDecorator):
+  2      """Зберігає час у UTC, бо SQLite не підтримує часових поясів."""
+  3  
+  4      impl = DateTime
+  5      cache_ok = True
+  6  
+  7      def process_bind_param(self, value, dialect):
+  8          if value is None:
+  9              return None
+ 10          if value.tzinfo is None:
+ 11              raise ValueError("Очікувалася дата з часовим поясом")
+ 12          return value.astimezone(timezone.utc).replace(tzinfo=None)
+ 13  
+ 14      def process_result_value(self, value, dialect):
+ 15          return None if value is None else value.replace(tzinfo=timezone.utc)
+
+Створення випробування виконує функція предметного шару. Вона перевіряє, що профіль погоджено, а стенд вільний:
+  1  def plan_run(
+  2      session: Session,
+  3      stand: Stand,
+  4      profile: CoolingProfile,
+  5      author: User,
+  6      duration_seconds: int,
+  7      note: str,
+  8  ) -> TestRun:
+  9      """Планує випробування погодженого профілю на вільному стенді."""
+ 10      if profile.status != ProfileStatus.APPROVED.value:
+ 11          raise ConflictError("profile_not_approved")
+ 12      if find_unfinished_run(session, stand) is not None:
+ 13          raise ConflictError("stand_busy")
+ 14      run = TestRun(
+ 15          stand=stand,
+ 16          profile=profile,
+ 17          started_by_id=author.id,
+ 18          duration_seconds=duration_seconds,
+ 19          note=note,
+ 20      )
+ 21      session.add(run)
+ 22      session.flush()
+ 23      return run
+
+Приймання вимірювань враховує можливість повторного передавання після обриву зв’язку. Функція спочатку з’ясовує, які номери вже збережено, і додає лише нові записи:
+  1  def accept_measurements(
+  2      session: Session,
+  3      run: TestRun,
+  4      measurements: Sequence[Measurement],
+  5      settings: dict[str, float],
+  6  ) -> int:
+  7      """Зберігає пакет вимірювань і повертає кількість нових записів.
+  8  
+  9      Повторно передані вимірювання пропускаються, тому пристрій може безпечно
+ 10      повторити пакет після обриву зв'язку.
+ 11      """
+ 12      if run.status == RunStatus.PLANNED.value:
+ 13          run.status = RunStatus.RUNNING.value
+ 14          run.started_at = utc_now()
+ 15      elif run.status != RunStatus.RUNNING.value:
+ 16          raise ConflictError("run_state_invalid")
+ 17  
+ 18      known = set(
+ 19          session.scalars(
+ 20              select(Measurement.sequence).where(
+ 21                  Measurement.run_id == run.id,
+ 22                  Measurement.sequence.in_([item.sequence for item in measurements]),
+ 23              )
+ 24          )
+ 25      )
+ 26      fresh = {item.sequence: item for item in measurements if item.sequence not in known}
+ 27      for item in fresh.values():
+ 28          item.run_id = run.id
+ 29          session.add(item)
+ 30      _raise_alerts(session, run, list(fresh.values()), settings)
+ 31      run.stand.last_seen_at = utc_now()
+ 32      return len(fresh)
+
+Запити формуються з параметрами, а не з’єднанням рядків, тому дані користувача не можуть змінити структуру SQL-запиту.
+
+3.6 Взаємодія сервера з клієнтами
+
+Користувач передає маркер доступу в заголовку Authorization, а пристрій — свій ключ у заголовку X-Device-Key. Права перевіряє декоратор, який зазначається перед обробником запиту:
+  1  def require_role(minimum: Role = Role.OPERATOR) -> Callable:
+  2      """Декоратор, що допускає користувачів із роллю не нижче заданої."""
+  3  
+  4      def decorator(view: Callable) -> Callable:
+  5          @wraps(view)
+  6          def wrapper(*args, **kwargs):
+  7              g.user = _authenticate_user()
+  8              if ROLE_LEVELS[Role(g.user.role)] < ROLE_LEVELS[minimum]:
+  9                  raise PermissionDeniedError("role_insufficient")
+ 10              return view(*args, **kwargs)
+ 11  
+ 12          return wrapper
+ 13  
+ 14      return decorator
+
+Реєстрація можлива лише за згодою на оброблення персональних даних, як того вимагає Загальний регламент про захист даних [3]. Паролі зберігаються лише у вигляді гешів із випадковою добавкою. Маркер містить номер версії: після зміни пароля він збільшується, тому всі раніше видані маркери стають недійсними. Для ключа пристрою в базі також міститься тільки геш.
+Обробник запиту від пристрою перевіряє пакет, передає його предметному шару та підтверджує кількість прийнятих записів:
+  1  def receive_measurements(run_id: int):
+  2      session = get_session()
+  3      items = RequestData.from_request().items("measurements", max_items=MAX_BATCH_SIZE)
+  4      accepted = accept_measurements(
+  5          session,
+  6          get_device_run(session, g.stand, run_id),
+  7          [_read_measurement(item) for item in items],
+  8          load_settings(session),
+  9      )
+ 10      session.commit()
+ 11      return {"accepted": accepted, "received": len(items)}
+
+Усі помилки мають однакову будову: код для програми та повідомлення для людини мовою, зазначеною в заголовку Accept-Language. Приклад відповіді наведено нижче.
+  1  {
+  2      "error": {
+  3          "code": "stand_busy",
+  4          "message": "На стенді вже є незавершене випробування."
+  5      }
+  6  }
+
+
+3.7 Специфікація програмного інтерфейсу
+
+Скорочений перелік ресурсів наведено в таблиці 3.2, докладний опис параметрів і відповідей — у додатку В.
+Таблиця 3.2 — Ресурси програмного інтерфейсу
+Шлях | Методи | Найменша роль | Призначення
+/auth/register, /auth/login | POST | без входу | Реєстрація та отримання маркера
+/auth/me | GET, PATCH | оператор | Власний обліковий запис
+/stands | GET, POST | оператор, інженер | Перелік і створення стендів
+/stands/{id} | GET, PATCH, DELETE | оператор, інженер | Перегляд, зміна, вилучення стенда
+/profiles | GET, POST | оператор, інженер | Перелік і створення профілів
+/profiles/{id}/approve | POST | інженер | Погодження профілю
+/runs | GET, POST | оператор | Перелік і планування випробувань
+/runs/{id}/measurements | GET | оператор | Вимірювання випробування
+/alerts | GET | оператор | Перелік сповіщень
+/device/assignment | GET | пристрій | Завдання для пристрою
+/device/runs/{id}/measurements | POST | пристрій | Передавання вимірювань
+/device/runs/{id}/finish | POST | пристрій | Завершення випробування
+
+Переліки випробувань, вимірювань і сповіщень повертаються сторінками, щоб обсяг відповіді не залежав від кількості записів. Стенди та профілі впорядковуються за українською абеткою.
+
+3.8 Перевірка роботи
+
+Для серверної частини створено 17 автоматизованих тестів, які звертаються до програмного інтерфейсу так само, як клієнт. Кожен тест працює з окремою тимчасовою базою. Перевірено, зокрема, такі ситуації:
+- реєстрація без згоди на оброблення даних відхиляється;
+- оператор не може створити стенд;
+- погоджений профіль не можна змінити;
+- на одному стенді не можна запланувати два випробування одночасно;
+- повторно переданий пакет вимірювань не створює дублікатів;
+- вимірювання з недопустимою вологістю відхиляється;
+- зупинка вентилятора виявляється, навіть якщо вимірювання надходять по одному.
+Усі тести пройдено. Під час розроблення тести допомогли виявити помилку: після порушення унікальності сеанс бази даних не скасовував незавершену транзакцію. Відомості про відеозапис наведено в додатку А, код — у додатку Г.
+
+4 ВИСНОВКИ
+
+Під час лабораторної роботи спроєктовано базу даних із восьми таблиць, яка відповідає третій нормальній формі, та створено програмний інтерфейс серверної частини системи CoolBench.
+Поділ на шари відокремив правила предметної області від оброблення запитів. Обмеження в базі даних, перевірка вхідних значень, маркери доступу та гешування ключів захищають дані на різних рівнях. Повторне передавання вимірювань є безпечним, що важливо для пристроїв із нестабільним зв’язком. Правильність роботи підтверджено 17 автоматизованими тестами.
+
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+
+1) Flask Documentation. Pallets. URL: https://flask.palletsprojects.com/en/stable/ (дата звернення: 25.12.2026).
+2) SQLAlchemy 2.0 Documentation. SQLAlchemy. URL: https://docs.sqlalchemy.org/en/20/ (дата звернення: 25.12.2026).
+3) Regulation (EU) 2016/679 of the European Parliament and of the Council of 27 April 2016 (General Data Protection Regulation). EUR-Lex. URL: https://eur-lex.europa.eu/eli/reg/2016/679/oj (дата звернення: 25.12.2026).
+
+ДОДАТОК А
+Відеозапис
+
+Посилання на відеозапис: [додати посилання на YouTube після завантаження відео]
+Хронологічний опис відеозапису:
+00:00 — Вступ: тема та мета роботи
+00:30 — Інженерні рішення та структура проєкту
+01:20 — Діаграма прецедентів
+02:05 — ER-модель і структура бази даних
+03:15 — Нормалізація
+04:00 — Код взаємодії з базою даних
+05:10 — Програмний інтерфейс: демонстрація запитів
+06:50 — Автоматизовані тести
+07:30 — Висновки
+
+ДОДАТОК Б
+Структура бази даних
+
+Рисунок Б.1 — Фізична структура бази даних
+
+Розгалужений кінець лінії розміщено біля зовнішнього ключа: він позначає сторону «багато» у зв’язку «один до багатьох». Скорочення: PK — первинний ключ, FK — зовнішній ключ, UQ — унікальне значення, NN — обов’язкове значення.
+
+ДОДАТОК В
+Специфікація програмного інтерфейсу
+
+Спільні правила: шляхи починаються з /api/v1; тіло запиту та відповіді має формат JSON; час передається у форматі ISO 8601 із зазначенням UTC. Коди стану: 200 — успіх, 201 — створено, 204 — вилучено, 401 — не виконано вхід, 403 — недостатньо прав, 404 — ресурс не знайдено, 409 — суперечність зі станом системи, 422 — недопустимі дані.
+Опис запитів наведено в таблиці В.1.
+Таблиця В.1 — Запити програмного інтерфейсу
+Запит | Основні поля запиту | Відповідь
+POST /auth/register | email, password, full_name, consent | 201, обліковий запис
+POST /auth/login | email, password | 200, token
+GET /auth/me | — | 200, обліковий запис
+PATCH /auth/me | мова, одиниці, часовий пояс, пароль | 200, обліковий запис
+GET /stands | — | 200, перелік
+POST /stands | name, serial_number, supply_voltage, max_temperature | 201, стенд і одноразово показаний ключ пристрою
+PATCH /stands/{id} | змінювані поля стенда | 200, стенд
+POST /stands/{id}/device-key | — | 200, новий ключ пристрою
+DELETE /stands/{id} | — | 204
+GET /profiles | status | 200, перелік
+POST /profiles | name, mode, target_temperature, параметри регулятора | 201, чернетка профілю
+PATCH /profiles/{id} | змінювані поля чернетки | 200, профіль
+POST /profiles/{id}/approve | — | 200, погоджений профіль
+POST /profiles/{id}/archive | — | 200, архівний профіль
+DELETE /profiles/{id} | — | 204
+GET /runs | відбір і номер сторінки | 200, перелік
+POST /runs | stand_id, profile_id, duration_seconds, note | 201, випробування
+PATCH /runs/{id} | note | 200, випробування
+POST /runs/{id}/stop | — | 200, випробування
+DELETE /runs/{id} | — | 204
+GET /runs/{id}/measurements | номер сторінки | 200, вимірювання
+GET /alerts | відбір і номер сторінки | 200, перелік
+POST /alerts/{id}/acknowledge | — | 200, сповіщення
+GET /device/assignment | — | 200, завдання або run: null
+POST /device/runs/{id}/measurements | measurements — від 1 до 200 записів | 200, accepted, received
+POST /device/runs/{id}/finish | aborted | 200, status
+
+Поля одного вимірювання: sequence, elapsed_seconds, temperature, humidity, current, fan_rpm, duty. Пристрій завжди передає метричні значення.
+
+ДОДАТОК Г
+Програмний код
+
+Посилання на код у репозиторії GitHub: https://github.com/NureShevchenkoDenys/ark-pzpi-24-5-shevchenko-denys/tree/main/Lab2
+
+Г.1 Моделі даних
+
+  1  class User(Base):
+  2      """Обліковий запис користувача системи."""
+  3  
+  4      __tablename__ = "users"
+  5      __table_args__ = (
+  6          CheckConstraint(
+  7              "role IN ('operator', 'engineer', 'administrator')", name="ck_users_role"
+  8          ),
+  9          CheckConstraint("locale IN ('uk', 'en')", name="ck_users_locale"),
+ 10          CheckConstraint(
+ 11              "unit_system IN ('metric', 'imperial')", name="ck_users_unit_system"
+ 12          ),
+ 13      )
+ 14  
+ 15      id: Mapped[int] = mapped_column(primary_key=True)
+ 16      email: Mapped[str] = mapped_column(String(254), unique=True)
+ 17      full_name: Mapped[str] = mapped_column(String(120))
+ 18      password_hash: Mapped[str] = mapped_column(String(256))
+ 19      role: Mapped[str] = mapped_column(String(16), default=Role.OPERATOR.value)
+ 20      locale: Mapped[str] = mapped_column(String(2), default="uk")
+ 21      unit_system: Mapped[str] = mapped_column(String(8), default="metric")
+ 22      time_zone: Mapped[str] = mapped_column(String(64), default="Europe/Kyiv")
+ 23      is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+ 24      token_version: Mapped[int] = mapped_column(Integer, default=1)
+ 25      consent_at: Mapped[datetime] = mapped_column(UtcDateTime)
+ 26      created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utc_now)
+
+  1  class CoolingProfile(Base):
+  2      """Профіль (режим) охолодження з параметрами регулятора."""
+  3  
+  4      __tablename__ = "cooling_profiles"
+  5      __table_args__ = (
+  6          CheckConstraint(
+  7              "mode IN ('fixed', 'hysteresis', 'pid')", name="ck_profiles_mode"
+  8          ),
+  9          CheckConstraint(
+ 10              "status IN ('draft', 'approved', 'archived')", name="ck_profiles_status"
+ 11          ),
+ 12          CheckConstraint(
+ 13              "min_duty >= 0 AND max_duty <= 100 AND min_duty <= max_duty",
+ 14              name="ck_profiles_duty",
+ 15          ),
+ 16      )
+ 17  
+ 18      id: Mapped[int] = mapped_column(primary_key=True)
+ 19      name: Mapped[str] = mapped_column(String(100), unique=True)
+ 20      mode: Mapped[str] = mapped_column(String(12))
+ 21      target_temperature: Mapped[float] = mapped_column(Float)
+ 22      fixed_duty: Mapped[float] = mapped_column(Float, default=100.0)
+ 23      hysteresis: Mapped[float] = mapped_column(Float, default=1.0)
+ 24      kp: Mapped[float] = mapped_column(Float, default=0.0)
+ 25      ki: Mapped[float] = mapped_column(Float, default=0.0)
+ 26      kd: Mapped[float] = mapped_column(Float, default=0.0)
+ 27      min_duty: Mapped[float] = mapped_column(Float, default=0.0)
+ 28      max_duty: Mapped[float] = mapped_column(Float, default=100.0)
+ 29      status: Mapped[str] = mapped_column(String(10), default=ProfileStatus.DRAFT.value)
+ 30      author_id: Mapped[int | None] = mapped_column(
+ 31          ForeignKey("users.id", ondelete="SET NULL")
+ 32      )
+ 33      approved_by_id: Mapped[int | None] = mapped_column(
+ 34          ForeignKey("users.id", ondelete="SET NULL")
+ 35      )
+ 36      created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utc_now)
+ 37  
+ 38      runs: Mapped[list[TestRun]] = relationship(back_populates="profile")
+
+  1  class TestRun(Base):
+  2      """Випробування одного профілю на одному стенді."""
+  3  
+  4      __tablename__ = "test_runs"
+  5      __test__ = False
+  6      __table_args__ = (
+  7          CheckConstraint(
+  8              "status IN ('planned', 'running', 'completed', 'aborted')",
+  9              name="ck_runs_status",
+ 10          ),
+ 11          CheckConstraint("duration_seconds > 0", name="ck_runs_duration"),
+ 12          Index("ix_runs_stand_status", "stand_id", "status"),
+ 13      )
+ 14  
+ 15      id: Mapped[int] = mapped_column(primary_key=True)
+ 16      stand_id: Mapped[int] = mapped_column(ForeignKey("stands.id", ondelete="RESTRICT"))
+ 17      profile_id: Mapped[int] = mapped_column(
+ 18          ForeignKey("cooling_profiles.id", ondelete="RESTRICT")
+ 19      )
+ 20      started_by_id: Mapped[int | None] = mapped_column(
+ 21          ForeignKey("users.id", ondelete="SET NULL")
+ 22      )
+ 23      status: Mapped[str] = mapped_column(String(10), default=RunStatus.PLANNED.value)
+ 24      duration_seconds: Mapped[int] = mapped_column(Integer, default=600)
+ 25      note: Mapped[str] = mapped_column(Text, default="")
+ 26      created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utc_now)
+ 27      started_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+ 28      finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+ 29  
+ 30      stand: Mapped[Stand] = relationship(back_populates="runs")
+ 31      profile: Mapped[CoolingProfile] = relationship(back_populates="runs")
+ 32      measurements: Mapped[list[Measurement]] = relationship(
+ 33          back_populates="run",
+ 34          cascade="all, delete-orphan",
+ 35          order_by="Measurement.sequence",
+ 36      )
+
+
+Г.2 Модулі сервера
+
+Файл coolbench/database.py:
+  1  """Підключення до бази даних і керування сеансами SQLAlchemy."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  from pathlib import Path
+  6  
+  7  from flask import Flask, current_app, g
+  8  from sqlalchemy import Engine, create_engine, event
+  9  from sqlalchemy.orm import Session, sessionmaker
+ 10  
+ 11  from .models import Base
+ 12  
+ 13  
+ 14  def create_database(path: Path) -> Engine:
+ 15      """Створює рушій SQLite та відсутні таблиці."""
+ 16      engine = create_engine(f"sqlite:///{path.as_posix()}")
+ 17  
+ 18      @event.listens_for(engine, "connect")
+ 19      def enable_foreign_keys(connection, _record):
+ 20          # SQLite за замовчуванням не перевіряє зовнішні ключі.
+ 21          connection.execute("PRAGMA foreign_keys = ON")
+ 22  
+ 23      Base.metadata.create_all(engine)
+ 24      return engine
+ 25  
+ 26  
+ 27  def init_database(app: Flask, engine: Engine) -> None:
+ 28      """Прив'язує базу даних до життєвого циклу HTTP-запиту."""
+ 29      app.extensions["engine"] = engine
+ 30      app.extensions["session_factory"] = sessionmaker(engine, expire_on_commit=False)
+ 31  
+ 32      @app.teardown_appcontext
+ 33      def close_session(_error):
+ 34          session = g.pop("session", None)
+ 35          if session is not None:
+ 36              session.close()
+ 37  
+ 38  
+ 39  def get_session() -> Session:
+ 40      """Повертає сеанс бази даних поточного запиту."""
+ 41      if "session" not in g:
+ 42          g.session = current_app.extensions["session_factory"]()
+ 43      return g.session
+
+Файл coolbench/validation.py:
+  1  """Перевірка вхідних даних HTTP-запитів."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import math
+  6  from collections.abc import Iterable, Mapping
+  7  
+  8  from flask import request
+  9  
+ 10  from .errors import ValidationError
+ 11  
+ 12  REQUIRED = object()
+ 13  
+ 14  
+ 15  class RequestData:
+ 16      """Надає перевірені значення полів JSON-об'єкта."""
+ 17  
+ 18      def __init__(self, payload: object) -> None:
+ 19          if not isinstance(payload, Mapping):
+ 20              raise ValidationError("field_invalid", field="body")
+ 21          self._payload = payload
+ 22  
+ 23      @classmethod
+ 24      def from_request(cls) -> RequestData:
+ 25          return cls(request.get_json(silent=True))
+ 26  
+ 27      def has(self, name: str) -> bool:
+ 28          return name in self._payload
+ 29  
+ 30      def _value(self, name: str, default: object) -> object:
+ 31          value = self._payload.get(name, default)
+ 32          if value is REQUIRED:
+ 33              raise ValidationError("field_required", field=name)
+ 34          return value
+ 35  
+ 36      def text(
+ 37          self,
+ 38          name: str,
+ 39          default: object = REQUIRED,
+ 40          *,
+ 41          min_length: int = 0,
+ 42          max_length: int = 150,
+ 43      ) -> str:
+ 44          value = self._value(name, default)
+ 45          if not isinstance(value, str):
+ 46              raise ValidationError("field_invalid", field=name)
+ 47          value = value.strip()
+ 48          if not min_length <= len(value) <= max_length:
+ 49              raise ValidationError("field_invalid", field=name)
+ 50          return value
+ 51  
+ 52      def number(
+ 53          self,
+ 54          name: str,
+ 55          default: object = REQUIRED,
+ 56          *,
+ 57          minimum: float = -math.inf,
+ 58          maximum: float = math.inf,
+ 59      ) -> float:
+ 60          value = self._value(name, default)
+ 61          # Тип bool є підтипом int, тому його потрібно відхилити окремо.
+ 62          if isinstance(value, bool) or not isinstance(value, (int, float)):
+ 63              raise ValidationError("field_invalid", field=name)
+ 64          if not math.isfinite(value) or not minimum <= value <= maximum:
+ 65              raise ValidationError("field_invalid", field=name)
+ 66          return float(value)
+ 67  
+ 68      def integer(
+ 69          self,
+ 70          name: str,
+ 71          default: object = REQUIRED,
+ 72          *,
+ 73          minimum: int = 0,
+ 74          maximum: int = 2**31 - 1,
+ 75      ) -> int:
+ 76          value = self.number(name, default, minimum=minimum, maximum=maximum)
+ 77          if not value.is_integer():
+ 78              raise ValidationError("field_invalid", field=name)
+ 79          return int(value)
+ 80  
+ 81      def boolean(self, name: str, default: object = REQUIRED) -> bool:
+ 82          value = self._value(name, default)
+ 83          if not isinstance(value, bool):
+ 84              raise ValidationError("field_invalid", field=name)
+ 85          return value
+ 86  
+ 87      def choice(
+ 88          self, name: str, options: Iterable[str], default: object = REQUIRED
+ 89      ) -> str:
+ 90          value = self._value(name, default)
+ 91          if value not in tuple(options):
+ 92              raise ValidationError("field_invalid", field=name)
+ 93          return value
+ 94  
+ 95      def items(self, name: str, *, max_items: int) -> list[RequestData]:
+ 96          """Повертає непорожній список вкладених об'єктів."""
+ 97          value = self._value(name, REQUIRED)
+ 98          if not isinstance(value, list) or not 0 < len(value) <= max_items:
+ 99              raise ValidationError("field_invalid", field=name)
+100          return [RequestData(item) for item in value]
+
+Файл coolbench/errors.py:
+  1  """Помилки предметної області та їх перетворення на HTTP-відповіді."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import logging
+  6  
+  7  from flask import Flask, jsonify
+  8  from sqlalchemy.exc import IntegrityError
+  9  from werkzeug.exceptions import HTTPException
+ 10  
+ 11  from .database import get_session
+ 12  from .i18n import translate
+ 13  
+ 14  logger = logging.getLogger(__name__)
+ 15  
+ 16  
+ 17  class ApiError(Exception):
+ 18      """Базова очікувана помилка з кодом повідомлення та HTTP-статусом."""
+ 19  
+ 20      status = 400
+ 21  
+ 22      def __init__(self, code: str, **parameters: object) -> None:
+ 23          super().__init__(code)
+ 24          self.code = code
+ 25          self.parameters = parameters
+ 26  
+ 27  
+ 28  class ValidationError(ApiError):
+ 29      status = 422
+ 30  
+ 31  
+ 32  class AuthenticationError(ApiError):
+ 33      status = 401
+ 34  
+ 35  
+ 36  class PermissionDeniedError(ApiError):
+ 37      status = 403
+ 38  
+ 39  
+ 40  class NotFoundError(ApiError):
+ 41      status = 404
+ 42  
+ 43  
+ 44  class ConflictError(ApiError):
+ 45      status = 409
+ 46  
+ 47  
+ 48  def _error_response(code: str, status: int, **parameters: object):
+ 49      message = translate(f"error.{code}", **parameters)
+ 50      return jsonify({"error": {"code": code, "message": message}}), status
+ 51  
+ 52  
+ 53  def register_error_handlers(app: Flask) -> None:
+ 54      """Забезпечує єдиний формат помилок для всіх клієнтів."""
+ 55  
+ 56      @app.errorhandler(ApiError)
+ 57      def handle_api_error(error: ApiError):
+ 58          return _error_response(error.code, error.status, **error.parameters)
+ 59  
+ 60      @app.errorhandler(IntegrityError)
+ 61      def handle_integrity_error(error: IntegrityError):
+ 62          logger.info("Порушення обмеження бази даних: %s", error.orig)
+ 63          get_session().rollback()
+ 64          return _error_response("constraint_violation", 409)
+ 65  
+ 66      @app.errorhandler(HTTPException)
+ 67      def handle_http_error(error: HTTPException):
+ 68          code = "not_found" if error.code == 404 else "bad_request"
+ 69          return _error_response(code, error.code or 400, field="URL")
+ 70  
+ 71      @app.errorhandler(Exception)
+ 72      def handle_unexpected_error(error: Exception):
+ 73          logger.exception("Непередбачена помилка", exc_info=error)
+ 74          return _error_response("internal", 500)
+
+Файл coolbench/api/profiles.py:
+  1  """Керування профілями охолодження та їх погодження."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  from flask import Blueprint, g, request
+  6  from sqlalchemy import select
+  7  
+  8  from ..database import get_session
+  9  from ..errors import ConflictError, ValidationError
+ 10  from ..i18n import alphabetical_key
+ 11  from ..models import ControlMode, CoolingProfile, ProfileStatus, Role
+ 12  from ..security import require_role
+ 13  from ..serializers import profile_to_dict
+ 14  from ..services.audit import record_action
+ 15  from ..validation import RequestData
+ 16  from .common import get_or_404
+ 17  
+ 18  blueprint = Blueprint("profiles", __name__)
+ 19  
+ 20  # Допустимі межі числових параметрів: назва -> (за замовчуванням, мін., макс.).
+ 21  NUMERIC_FIELDS = {
+ 22      "target_temperature": (30.0, 15, 60),
+ 23      "fixed_duty": (100.0, 0, 100),
+ 24      "hysteresis": (1.0, 0.1, 10),
+ 25      "kp": (0.0, 0, 1000),
+ 26      "ki": (0.0, 0, 100),
+ 27      "kd": (0.0, 0, 1000),
+ 28      "min_duty": (0.0, 0, 100),
+ 29      "max_duty": (100.0, 0, 100),
+ 30  }
+ 31  
+ 32  
+ 33  def apply_profile_fields(data: RequestData, profile: CoolingProfile) -> None:
+ 34      """Перевіряє параметри профілю та записує їх до моделі."""
+ 35      profile.name = data.text(
+ 36          "name", *([profile.name] if profile.name else []), min_length=2, max_length=100
+ 37      )
+ 38      profile.mode = data.choice(
+ 39          "mode",
+ 40          [mode.value for mode in ControlMode],
+ 41          *([profile.mode] if profile.mode else []),
+ 42      )
+ 43      for field, (default, minimum, maximum) in NUMERIC_FIELDS.items():
+ 44          current = getattr(profile, field)
+ 45          fallback = default if current is None else current
+ 46          value = data.number(field, fallback, minimum=minimum, maximum=maximum)
+ 47          setattr(profile, field, value)
+ 48      if profile.min_duty > profile.max_duty:
+ 49          raise ValidationError("field_invalid", field="min_duty")
+ 50  
+ 51  
+ 52  def _require_draft(profile: CoolingProfile) -> None:
+ 53      """Захищає погоджені профілі: від них залежать результати випробувань."""
+ 54      if profile.status != ProfileStatus.DRAFT.value:
+ 55          raise ConflictError("profile_locked")
+ 56  
+ 57  
+ 58  @blueprint.get("/profiles")
+ 59  @require_role()
+ 60  def list_profiles():
+ 61      statement = select(CoolingProfile)
+ 62      status = request.args.get("status")
+ 63      if status:
+ 64          statement = statement.where(CoolingProfile.status == status)
+ 65      profiles = sorted(
+ 66          get_session().scalars(statement), key=lambda item: alphabetical_key(item.name)
+ 67      )
+ 68      return {"items": [profile_to_dict(profile) for profile in profiles]}
+ 69  
+ 70  
+ 71  @blueprint.post("/profiles")
+ 72  @require_role(Role.ENGINEER)
+ 73  def create_profile():
+ 74      session = get_session()
+ 75      profile = CoolingProfile(author_id=g.user.id)
+ 76      apply_profile_fields(RequestData.from_request(), profile)
+ 77      session.add(profile)
+ 78      session.flush()
+ 79      record_action(session, g.user, "create", "profile", profile.id)
+ 80      session.commit()
+ 81      return profile_to_dict(profile), 201
+ 82  
+ 83  
+ 84  @blueprint.get("/profiles/<int:profile_id>")
+ 85  @require_role()
+ 86  def read_profile(profile_id: int):
+ 87      return profile_to_dict(get_or_404(CoolingProfile, profile_id))
+ 88  
+ 89  
+ 90  @blueprint.patch("/profiles/<int:profile_id>")
+ 91  @require_role(Role.ENGINEER)
+ 92  def update_profile(profile_id: int):
+ 93      profile = get_or_404(CoolingProfile, profile_id)
+ 94      _require_draft(profile)
+ 95      apply_profile_fields(RequestData.from_request(), profile)
+ 96      record_action(get_session(), g.user, "update", "profile", profile.id)
+ 97      get_session().commit()
+ 98      return profile_to_dict(profile)
+ 99  
+100  
+101  @blueprint.post("/profiles/<int:profile_id>/approve")
+102  @require_role(Role.ENGINEER)
+103  def approve_profile(profile_id: int):
+104      profile = get_or_404(CoolingProfile, profile_id)
+105      _require_draft(profile)
+106      profile.status = ProfileStatus.APPROVED.value
+107      profile.approved_by_id = g.user.id
+108      record_action(get_session(), g.user, "approve", "profile", profile.id)
+109      get_session().commit()
+110      return profile_to_dict(profile)
+111  
+112  
+113  @blueprint.post("/profiles/<int:profile_id>/archive")
+114  @require_role(Role.ENGINEER)
+115  def archive_profile(profile_id: int):
+116      profile = get_or_404(CoolingProfile, profile_id)
+117      profile.status = ProfileStatus.ARCHIVED.value
+118      record_action(get_session(), g.user, "archive", "profile", profile.id)
+119      get_session().commit()
+120      return profile_to_dict(profile)
+121  
+122  
+123  @blueprint.delete("/profiles/<int:profile_id>")
+124  @require_role(Role.ENGINEER)
+125  def delete_profile(profile_id: int):
+126      session = get_session()
+127      profile = get_or_404(CoolingProfile, profile_id)
+128      _require_draft(profile)
+129      session.delete(profile)
+130      record_action(session, g.user, "delete", "profile", profile_id)
+131      session.commit()
+132      return "", 204
+
+Файл coolbench/api/device.py:
+  1  """Інтерфейс для IoT-пристроїв, які розпізнаються за ключем."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  from flask import Blueprint, g
+  6  
+  7  from ..database import get_session
+  8  from ..models import Measurement, utc_now
+  9  from ..security import require_device
+ 10  from ..services.run_lifecycle import (
+ 11      accept_measurements,
+ 12      find_unfinished_run,
+ 13      finish_run,
+ 14      get_device_run,
+ 15      next_sequence,
+ 16  )
+ 17  from ..services.settings import load_settings
+ 18  from ..validation import RequestData
+ 19  
+ 20  blueprint = Blueprint("device", __name__)
+ 21  
+ 22  MAX_BATCH_SIZE = 200
+ 23  
+ 24  
+ 25  def _read_measurement(item: RequestData) -> Measurement:
+ 26      """Перевіряє фізичну допустимість одного вимірювання."""
+ 27      return Measurement(
+ 28          sequence=item.integer("sequence"),
+ 29          elapsed_seconds=item.number("elapsed_seconds", minimum=0),
+ 30          temperature=item.number("temperature", minimum=-40, maximum=125),
+ 31          humidity=item.number("humidity", minimum=0, maximum=100),
+ 32          current=item.number("current", minimum=0, maximum=10),
+ 33          fan_rpm=item.integer("fan_rpm", maximum=30_000),
+ 34          duty=item.number("duty", minimum=0, maximum=100),
+ 35      )
+ 36  
+ 37  
+ 38  @blueprint.get("/device/assignment")
+ 39  @require_device
+ 40  def read_assignment():
+ 41      """Повідомляє пристрою його завдання або про відсутність завдань."""
+ 42      session = get_session()
+ 43      stand = g.stand
+ 44      stand.last_seen_at = utc_now()
+ 45      run = find_unfinished_run(session, stand)
+ 46      settings = load_settings(session)
+ 47      session.commit()
+ 48  
+ 49      response = {
+ 50          "max_temperature": stand.max_temperature,
+ 51          "supply_voltage": stand.supply_voltage,
+ 52          "report_interval_seconds": settings["report_interval_seconds"],
+ 53          "run": None,
+ 54      }
+ 55      if run is not None:
+ 56          profile = run.profile
+ 57          # Пристрій завжди отримує метричні значення без локалізації.
+ 58          response["run"] = {
+ 59              "id": run.id,
+ 60              "duration_seconds": run.duration_seconds,
+ 61              "next_sequence": next_sequence(session, run),
+ 62              "mode": profile.mode,
+ 63              "target_temperature": profile.target_temperature,
+ 64              "fixed_duty": profile.fixed_duty,
+ 65              "hysteresis": profile.hysteresis,
+ 66              "kp": profile.kp,
+ 67              "ki": profile.ki,
+ 68              "kd": profile.kd,
+ 69              "min_duty": profile.min_duty,
+ 70              "max_duty": profile.max_duty,
+ 71          }
+ 72      return response
+ 73  
+ 74  
+ 75  @blueprint.post("/device/runs/<int:run_id>/measurements")
+ 76  @require_device
+ 77  def receive_measurements(run_id: int):
+ 78      session = get_session()
+ 79      items = RequestData.from_request().items("measurements", max_items=MAX_BATCH_SIZE)
+ 80      accepted = accept_measurements(
+ 81          session,
+ 82          get_device_run(session, g.stand, run_id),
+ 83          [_read_measurement(item) for item in items],
+ 84          load_settings(session),
+ 85      )
+ 86      session.commit()
+ 87      return {"accepted": accepted, "received": len(items)}
+ 88  
+ 89  
+ 90  @blueprint.post("/device/runs/<int:run_id>/finish")
+ 91  @require_device
+ 92  def finish_device_run(run_id: int):
+ 93      session = get_session()
+ 94      aborted = RequestData.from_request().boolean("aborted", False)
+ 95      run = get_device_run(session, g.stand, run_id)
+ 96      finish_run(run, aborted=aborted)
+ 97      session.commit()
+ 98      return {"status": run.status}
+
+
+Г.3 Автоматизовані тести
+
+Файл tests/test_api.py:
+  1  """Тести взаємодії API з базою даних."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import unittest
+  6  
+  7  from tests.helpers import ServerTestCase, sample
+  8  
+  9  
+ 10  class AuthenticationTests(ServerTestCase):
+ 11      def test_registration_requires_consent(self):
+ 12          body = {
+ 13              "email": "new@example.test",
+ 14              "password": "long-password",
+ 15              "full_name": "Новий Користувач",
+ 16          }
+ 17          self.assertEqual(self.request("POST", "/auth/register", None, body).status_code, 422)
+ 18          body["consent"] = True
+ 19          response = self.request("POST", "/auth/register", None, body)
+ 20          self.assertEqual(response.status_code, 201)
+ 21          self.assertEqual(response.json["role"], "operator")
+ 22          self.assertNotIn("password_hash", response.json)
+ 23  
+ 24      def test_missing_token_is_rejected_in_requested_language(self):
+ 25          response = self.request(
+ 26              "GET", "/stands", None, headers={"Accept-Language": "en"}
+ 27          )
+ 28          self.assertEqual(response.status_code, 401)
+ 29          self.assertEqual(
+ 30              response.json["error"]["message"], "Authentication is required."
+ 31          )
+ 32  
+ 33      def test_password_change_revokes_old_token(self):
+ 34          body = {"password": "another-password"}
+ 35          self.assertEqual(
+ 36              self.request("PATCH", "/auth/me", "operator", body).status_code, 200
+ 37          )
+ 38          self.assertEqual(self.request("GET", "/auth/me", "operator").status_code, 401)
+ 39  
+ 40  
+ 41  class StandAndProfileTests(ServerTestCase):
+ 42      def test_stand_crud(self):
+ 43          body = {"name": "Стенд № 2", "serial_number": "CB-0002"}
+ 44          created = self.request("POST", "/stands", "engineer", body)
+ 45          self.assertEqual(created.status_code, 201)
+ 46          self.assertIn("device_key", created.json)
+ 47          path = f"/stands/{created.json['id']}"
+ 48          changed = self.request("PATCH", path, "engineer", {"location": "Полиця 1"})
+ 49          self.assertEqual(changed.json["location"], "Полиця 1")
+ 50          self.assertNotIn("device_key", self.request("GET", path).json)
+ 51          self.assertEqual(self.request("DELETE", path, "engineer").status_code, 204)
+ 52          self.assertEqual(self.request("GET", path).status_code, 404)
+ 53  
+ 54      def test_operator_cannot_create_stand(self):
+ 55          body = {"name": "Стенд № 2", "serial_number": "CB-0002"}
+ 56          self.assertEqual(
+ 57              self.request("POST", "/stands", "operator", body).status_code, 403
+ 58          )
+ 59  
+ 60      def test_duplicate_serial_number_is_conflict(self):
+ 61          body = {"name": "Копія", "serial_number": "CB-ESP32-0001"}
+ 62          self.assertEqual(
+ 63              self.request("POST", "/stands", "engineer", body).status_code, 409
+ 64          )
+ 65  
+ 66      def test_names_follow_ukrainian_alphabet(self):
+ 67          for number, name in enumerate(("Ящик", "Їжак", "Ґава", "Гак")):
+ 68              body = {"name": name, "serial_number": f"SORT-{number}"}
+ 69              self.request("POST", "/stands", "engineer", body)
+ 70          names = [item["name"] for item in self.request("GET", "/stands").json["items"]]
+ 71          self.assertEqual(names, ["Гак", "Ґава", "Їжак", "Стенд № 1", "Ящик"])
+ 72  
+ 73      def test_profile_is_locked_after_approval(self):
+ 74          body = {"name": "Чернетка", "mode": "pid", "kp": 5}
+ 75          profile = self.request("POST", "/profiles", "engineer", body).json
+ 76          path = f"/profiles/{profile['id']}"
+ 77          planned = {"stand_id": 1, "profile_id": profile["id"]}
+ 78          self.assertEqual(
+ 79              self.request("POST", "/runs", "operator", planned).status_code, 409
+ 80          )
+ 81          self.request("POST", f"{path}/approve", "engineer")
+ 82          self.assertEqual(
+ 83              self.request("PATCH", path, "engineer", {"kp": 7}).status_code, 409
+ 84          )
+ 85  
+ 86      def test_invalid_duty_range_is_rejected(self):
+ 87          body = {"name": "Хибний", "mode": "pid", "min_duty": 80, "max_duty": 20}
+ 88          self.assertEqual(
+ 89              self.request("POST", "/profiles", "engineer", body).status_code, 422
+ 90          )
+ 91  
+ 92  
+ 93  class RunTests(ServerTestCase):
+ 94      def setUp(self):
+ 95          super().setUp()
+ 96          self.run_id = self.request(
+ 97              "POST", "/runs", "operator", {"stand_id": 1, "profile_id": 3}
+ 98          ).json["id"]
+ 99          self.path = f"/device/runs/{self.run_id}/measurements"
+100  
+101      def send(self, *measurements):
+102          return self.device("POST", self.path, {"measurements": list(measurements)})
+103  
+104      def test_stand_accepts_only_one_unfinished_run(self):
+105          body = {"stand_id": 1, "profile_id": 1}
+106          self.assertEqual(
+107              self.request("POST", "/runs", "operator", body).status_code, 409
+108          )
+109  
+110      def test_repeated_batch_is_not_duplicated(self):
+111          self.assertEqual(self.send(sample(0), sample(1)).json["accepted"], 2)
+112          self.assertEqual(self.send(sample(1), sample(2)).json["accepted"], 1)
+113          stored = self.request("GET", f"/runs/{self.run_id}/measurements").json
+114          self.assertEqual(stored["total"], 3)
+115          assignment = self.device("GET", "/device/assignment").json
+116          self.assertEqual(assignment["run"]["next_sequence"], 3)
+117  
+118      def test_impossible_measurement_is_rejected(self):
+119          self.assertEqual(self.send(sample(0, humidity=140)).status_code, 422)
+120          self.assertEqual(self.request("GET", f"/runs/{self.run_id}").json["status"], "planned")
+121  
+122      def test_unknown_device_is_rejected(self):
+123          response = self.request(
+124              "GET", "/device/assignment", None, headers={"X-Device-Key": "wrong"}
+125          )
+126          self.assertEqual(response.status_code, 401)
+127  
+128      def test_hazards_create_alerts_once(self):
+129          self.send(sample(0, temperature=75), sample(1, temperature=76))
+130          self.send(*(sample(index, fan_rpm=0) for index in range(2, 6)))
+131          self.send(sample(6, temperature=20, humidity=99))
+132          alerts = self.request("GET", "/alerts?open=true").json
+133          kinds = sorted(item["kind"] for item in alerts["items"])
+134          self.assertEqual(kinds, ["condensation", "fan_stall", "overheat"])
+135          path = f"/alerts/{alerts['items'][0]['id']}/acknowledge"
+136          self.assertIsNotNone(self.request("POST", path).json["acknowledged_at"])
+137  
+138      def test_fan_stall_is_detected_across_batches(self):
+139          for index in range(3):
+140              self.assertEqual(self.request("GET", "/alerts").json["total"], 0)
+141              self.send(sample(index, fan_rpm=0))
+142          alerts = self.request("GET", "/alerts").json["items"]
+143          self.assertEqual([item["kind"] for item in alerts], ["fan_stall"])
+144  
+145      def test_finished_run_rejects_measurements(self):
+146          self.send(sample(0))
+147          finish = f"/device/runs/{self.run_id}/finish"
+148          self.assertEqual(self.device("POST", finish, {}).json["status"], "completed")
+149          self.assertEqual(self.send(sample(1)).status_code, 409)
+150  
+151      def test_run_without_measurements_is_aborted(self):
+152          finish = f"/device/runs/{self.run_id}/finish"
+153          self.assertEqual(self.device("POST", finish, {}).json["status"], "aborted")
+154  
+155  
+156  if __name__ == "__main__":
+157      unittest.main()
+
