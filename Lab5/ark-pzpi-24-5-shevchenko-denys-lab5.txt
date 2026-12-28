@@ -1,0 +1,526 @@
+Міністерство освіти і науки України
+Харківський національний університет радіоелектроніки
+
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+
+
+
+ЗВІТ
+до лабораторної роботи № 5
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Програмна система оптимізації режимів охолодження на сенсорному вентиляційному стенді. Розгортання та демонстрація роботи»
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-5
+Шевченко Денис Біролович
+
+Перевірив
+[посада викладача]
+[прізвище, ім’я, по батькові викладача лабораторних занять]
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Історію змін документа наведено в таблиці 1.1.
+Таблиця 1.1 — Історія змін звіту
+№ | Дата | Версія звіту | Опис змін
+1 | 25.12.2026 | 0.1 | Описано схему розгортання та вимоги до середовища
+2 | 25.12.2026 | 0.9 | Додано порядок розгортання й налаштування
+3 | 25.12.2026 | 1.0 | Додано результати демонстрації та хронологію відеозапису
+
+
+2 ЗАВДАННЯ
+
+Мета роботи — розгорнути програмну систему CoolBench, налаштувати її складові та показати роботу функцій, описаних у підрозділі 2.2 документа «Концепція та межі проєкту».
+Для досягнення мети потрібно виконати такі завдання:
+- визначити схему взаємодії компонентів;
+- автоматизувати розгортання серверної частини;
+- налаштувати сервер та IoT-пристрій;
+- провести серію випробувань і отримати рекомендацію;
+- перевірити реакцію системи на відмови та засоби адміністрування.
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+
+3.1 Схема взаємодії компонентів
+
+Розміщення компонентів показано діаграмою розгортання на рисунку 3.1.
+Рисунок 3.1 — Діаграма розгортання системи
+
+Сервер, база даних і вебклієнт розміщуються на одному комп’ютері. Браузер і пристрій звертаються до того самого програмного інтерфейсу через HTTPS, але мають різні права: користувач передає маркер доступу, а пристрій — власний ключ. Пристрій завжди є ініціатором з’єднання, тому для нього не потрібно відкривати порти в локальній мережі.
+Прошивку ESP32 [3] збирають засобами PlatformIO [2]. Для демонстрації фізичний стенд замінено програмним симулятором. Він виконує той самий код регулятора, буфера й обміну даними, що й програма для ESP32, але отримує показники від теплової моделі.
+
+3.2 Вимоги до середовища
+
+Для розгортання потрібні:
+- комп’ютер з операційною системою Windows 10 або новішою;
+- Python 3.12;
+- доступ до Інтернету для встановлення бібліотек або попередньо встановлені бібліотеки;
+- компілятор Microsoft C++ із підтримкою C++17 для збирання симулятора;
+- сучасний браузер.
+Перелік бібліотек сервера зафіксовано у файлі requirements.txt.
+
+3.3 Розгортання серверної частини
+
+Розгортання автоматизує сценарій deploy.ps1. Він копіює програму, створює ізольоване середовище Python, готує базу даних і сценарій запуску. Якщо будь-яка команда завершується з помилкою, розгортання зупиняється:
+  1  function Invoke-Checked {
+  2      # Зупиняє розгортання, якщо зовнішня програма завершилася з помилкою.
+  3      param([string]$Program, [string[]]$Arguments)
+  4      & $Program @Arguments
+  5      if ($LASTEXITCODE -ne 0) {
+  6          throw "Команда завершилася з кодом ${LASTEXITCODE}: $Program $Arguments"
+  7      }
+  8  }
+
+Порядок розгортання з демонстраційними даними:
+1) відкрити PowerShell у каталозі ark-pzpi-24-5-shevchenko-denys-lab5;
+2) виконати команду розгортання;
+3) запустити створений сценарій start.ps1;
+4) відкрити в браузері адресу https://127.0.0.1:8443.
+Команди для кроків 2 і 3:
+  1  .\deploy.ps1 -Target C:\CoolBench -Demo
+  2  C:\CoolBench\start.ps1
+
+Параметр -Offline використовує вже встановлені бібліотеки та не звертається до Інтернету. Без параметра -Demo сценарій запитує адресу й пароль першого адміністратора, а демонстраційні облікові записи не створюються.
+Сертифікат для локального запуску є самопідписаним, тому браузер показує попередження. Для відкритого доступу його потрібно замінити сертифікатом загальновизнаного центру сертифікації, а сам застосунок Flask [1] запускати за допомогою промислового WSGI-сервера.
+
+3.4 Налаштування системи
+
+Параметри сервера, які може змінити адміністратор, наведено в таблиці 3.1.
+Таблиця 3.1 — Системні параметри
+Параметр | Призначення | Початкове значення | Межі
+weight_power | Вага потужності | 0,40 | 0–1
+weight_error | Вага похибки температури | 0,30 | 0–1
+weight_settling | Вага часу усталення | 0,15 | 0–1
+weight_peak | Вага найбільшої температури | 0,15 | 0–1
+settling_band | Смуга усталення, °C | 1,0 | 0,1–5
+condensation_margin | Найменший запас до точки роси, °C | 2,0 | 0–10
+stall_duty | Обдув, за якого перевіряються оберти, % | 30 | 5–100
+report_interval_seconds | Період передавання, с | 5 | 1–60
+
+Пристрою потрібні лише адреса сервера та ключ, для ESP32 — також параметри бездротової мережі. Їх вводять командами послідовного порту:
+  1  set wifi_name <назва мережі>
+  2  set wifi_password <пароль>
+  3  set server_url https://<адреса сервера>:8443
+  4  set device_key <ключ пристрою>
+  5  show
+
+Ключ пристрою сервер показує один раз під час створення стенда. Якщо його втрачено, інженер створює новий, а попередній стає недійсним.
+
+3.5 Демонстрація роботи
+
+Відповідність демонстрації функціям підрозділу 2.2 документа «Концепція та межі проєкту» наведено в таблиці 3.2.
+Таблиця 3.2 — Порядок демонстрації
+Крок | Функція | Спосіб демонстрації
+1 | Створення та погодження профілю | Розділ «Профілі охолодження» вебклієнта, роль інженера
+2 | Планування випробування | Розділ «Нове випробування», вибір стенда та профілю
+3 | Регулювання та передавання даних | Вікно симулятора й графік температури
+4 | Виявлення небезпечних станів | Команда fault fan у симуляторі
+5 | Обчислення показників | Картка завершеного випробування
+6 | Порівняння та рекомендація | Розділ «Порівняння профілів»
+7 | Адміністрування | Резервна копія, параметри, сертифікат
+
+Серію з кількох випробувань зручно провести сценарієм demo_series.py. Він планує випробування через програмний інтерфейс, очікує їх завершення та виводить рекомендацію:
+  1  def run_test(client: ApiClient, stand_id: int, profile: dict, duration: int) -> int:
+  2      """Планує одне випробування та очікує його завершення пристроєм."""
+  3      run = client.request(
+  4          "POST",
+  5          "/runs",
+  6          {
+  7              "stand_id": stand_id,
+  8              "profile_id": profile["id"],
+  9              "duration_seconds": duration,
+ 10          },
+ 11      )
+ 12      while run["status"] in UNFINISHED:
+ 13          time.sleep(POLL_INTERVAL_SECONDS)
+ 14          run = client.request("GET", f"/runs/{run['id']}")
+ 15      print(f"Випробування № {run['id']}: {profile['name']} — {run['status']}")
+ 16      return run["id"]
+
+Проведено дев’ять випробувань по 600 с модельного часу, сервер отримав 1089 вимірювань. Для скорочення очікування модельний час прискорювався. Рекомендацію наведено в таблиці 3.3.
+Таблиця 3.3 — Результат порівняння режимів
+Профіль | Оцінка | Потужність, Вт | Похибка, °C | Економія, %
+ПІД-регулятор | 1,000 | 1,681 | 0,31 | 59,7
+Гістерезис 1,5 °C | 0,508 | 3,146 | 1,13 | 24,5
+Максимальний обдув | 0,000 | 4,167 | 2,99 | 0,0
+
+Система рекомендувала ПІД-регулятор. Ціль проєкту — економія щонайменше 20 % енергії порівняно з максимальним обдувом — для моделі стенда досягнута.
+
+3.6 Перевірка відмов і адміністрування
+
+Перевірку виконано на екземплярі, розгорнутому сценарієм deploy.ps1 із параметрами -Demo та -Offline. Отримано такі результати:
+- після блокування вентилятора сервер створив сповіщення;
+- після тимчасової втрати зв’язку всі 61 вимірювання надійшли без пропусків;
+- після відмови датчика пристрій увімкнув повний обдув, а випробування позначено як перерване;
+- сервер повернув відомості про строк дії сертифіката.
+Резервне копіювання, відновлення, експорт, імпорт і вилучення персональних даних перевіряють автоматизовані тести серверної частини. Усі 37 тестів сервера та 12 тестів пристрою пройдено.
+Відомості про відеозапис наведено в додатку А, код — у додатку Б.
+
+4 ВИСНОВКИ
+
+Під час лабораторної роботи розгорнуто систему CoolBench, налаштовано сервер і клієнт пристрою та показано повний цикл роботи: від створення профілю до обґрунтованої рекомендації.
+Сценарій розгортання зменшує кількість ручних дій і зупиняється в разі помилки. Перевірка відмов підтвердила, що втрата зв’язку не призводить до втрати даних, а небезпечні стани виявляються. Для використання з реальним обладнанням потрібно випробувати прошивку ESP32, встановити сертифікат загальновизнаного центру та перейти на промисловий WSGI-сервер.
+
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+
+1) Flask Documentation. Pallets. URL: https://flask.palletsprojects.com/en/stable/ (дата звернення: 25.12.2026).
+2) PlatformIO Documentation. PlatformIO. URL: https://docs.platformio.org/en/latest/ (дата звернення: 25.12.2026).
+3) Arduino core for the ESP32 : Documentation. Espressif Systems. URL: https://docs.espressif.com/projects/arduino-esp32/en/latest/ (дата звернення: 25.12.2026).
+
+ДОДАТОК А
+Відеозапис
+
+Посилання на відеозапис: [додати посилання на YouTube після завантаження відео]
+Хронологічний опис відеозапису:
+00:00 — Вступ: тема та схема взаємодії компонентів
+00:50 — Розгортання серверної частини
+01:50 — Налаштування пристрою та запуск симулятора
+02:40 — Створення та погодження профілю
+03:30 — Випробування: графік температури
+04:40 — Сповіщення про відмову вентилятора
+05:30 — Порівняння режимів і рекомендація
+06:30 — Адміністрування та персональні дані
+07:40 — Висновки
+
+ДОДАТОК Б
+Програмний код
+
+Посилання на код у репозиторії GitHub: https://github.com/NureShevchenkoDenys/ark-pzpi-24-5-shevchenko-denys/tree/main/Lab5
+Файл deploy.ps1:
+  1  # Розгортає серверну частину CoolBench на комп'ютері з Windows.
+  2  #
+  3  # Приклад: .\deploy.ps1 -Target C:\CoolBench -Demo
+  4  [CmdletBinding()]
+  5  param(
+  6      [string]$Target = (Join-Path $env:LOCALAPPDATA "CoolBench"),
+  7      [int]$Port = 8443,
+  8      # Додає демонстраційних користувачів, стенд і погоджені профілі.
+  9      [switch]$Demo,
+ 10      # Використовує вже встановлені бібліотеки Python замість завантаження.
+ 11      [switch]$Offline
+ 12  )
+ 13  
+ 14  $ErrorActionPreference = "Stop"
+ 15  $source = Join-Path $PSScriptRoot "server"
+ 16  $python = Join-Path $Target "venv\Scripts\python.exe"
+ 17  $data = Join-Path $Target "data"
+ 18  
+ 19  function Invoke-Checked {
+ 20      # Зупиняє розгортання, якщо зовнішня програма завершилася з помилкою.
+ 21      param([string]$Program, [string[]]$Arguments)
+ 22      & $Program @Arguments
+ 23      if ($LASTEXITCODE -ne 0) {
+ 24          throw "Команда завершилася з кодом ${LASTEXITCODE}: $Program $Arguments"
+ 25      }
+ 26  }
+ 27  
+ 28  function Install-Application {
+ 29      Write-Host "1/4 Копіювання програми до $Target"
+ 30      New-Item -ItemType Directory -Force $Target, $data | Out-Null
+ 31      Copy-Item (Join-Path $source "*") $Target -Recurse -Force
+ 32  }
+ 33  
+ 34  function Install-Environment {
+ 35      Write-Host "2/4 Створення середовища Python"
+ 36      $options = @("-m", "venv", (Join-Path $Target "venv"))
+ 37      if ($Offline) { $options += @("--system-site-packages", "--without-pip") }
+ 38      Invoke-Checked "python" $options
+ 39      if (-not $Offline) {
+ 40          $requirements = Join-Path $Target "requirements.txt"
+ 41          Invoke-Checked $python @("-m", "pip", "install", "--requirement", $requirements)
+ 42      }
+ 43  }
+ 44  
+ 45  function Initialize-Database {
+ 46      Write-Host "3/4 Підготовка бази даних"
+ 47      $manage = Join-Path $Target "manage.py"
+ 48      if ($Demo) {
+ 49          Invoke-Checked $python @($manage, "seed-demo")
+ 50      }
+ 51      elseif (-not (Test-Path (Join-Path $data "coolbench.db"))) {
+ 52          $email = Read-Host "Електронна адреса адміністратора"
+ 53          Invoke-Checked $python @($manage, "create-admin", $email)
+ 54      }
+ 55  }
+ 56  
+ 57  function New-StartScript {
+ 58      Write-Host "4/4 Створення сценарію запуску"
+ 59      $lines = @(
+ 60          '$env:COOLBENCH_DATA_DIR = Join-Path $PSScriptRoot "data"',
+ 61          '$python = Join-Path $PSScriptRoot "venv\Scripts\python.exe"',
+ 62          "& `$python (Join-Path `$PSScriptRoot 'manage.py') run --https --port $Port"
+ 63      )
+ 64      Set-Content (Join-Path $Target "start.ps1") $lines -Encoding UTF8
+ 65  }
+ 66  
+ 67  $env:COOLBENCH_DATA_DIR = $data
+ 68  $env:PYTHONUTF8 = "1"
+ 69  Install-Application
+ 70  Install-Environment
+ 71  Initialize-Database
+ 72  New-StartScript
+ 73  Write-Host "Готово. Запуск: $(Join-Path $Target 'start.ps1'), адреса: https://127.0.0.1:$Port"
+
+Файл demo_series.py:
+  1  """Проводить серію випробувань усіх погоджених профілів через Web API.
+  2  
+  3  Сценарій працює разом зі справжнім стендом або його програмним симулятором:
+  4  планує випробування, очікує завершення та виводить рекомендацію сервера.
+  5  """
+  6  
+  7  from __future__ import annotations
+  8  
+  9  import argparse
+ 10  import json
+ 11  import ssl
+ 12  import time
+ 13  import urllib.error
+ 14  import urllib.request
+ 15  
+ 16  POLL_INTERVAL_SECONDS = 0.5
+ 17  UNFINISHED = ("planned", "running")
+ 18  
+ 19  
+ 20  class ApiClient:
+ 21      """Мінімальний клієнт Web API, що перевіряє сертифікат сервера."""
+ 22  
+ 23      def __init__(self, base_url: str, certificate: str | None) -> None:
+ 24          self._base_url = f"{base_url.rstrip('/')}/api/v1"
+ 25          self._context = None
+ 26          if certificate:
+ 27              self._context = ssl.create_default_context(cafile=certificate)
+ 28          self._token = None
+ 29  
+ 30      def login(self, email: str, password: str) -> None:
+ 31          body = {"email": email, "password": password}
+ 32          self._token = self.request("POST", "/auth/login", body)["token"]
+ 33  
+ 34      def request(self, method: str, path: str, body: dict | None = None) -> dict:
+ 35          headers = {"Content-Type": "application/json", "Accept-Language": "uk"}
+ 36          if self._token:
+ 37              headers["Authorization"] = f"Bearer {self._token}"
+ 38          data = None if body is None else json.dumps(body).encode("utf-8")
+ 39          request = urllib.request.Request(
+ 40              self._base_url + path, data=data, headers=headers, method=method
+ 41          )
+ 42          try:
+ 43              with urllib.request.urlopen(request, context=self._context) as response:
+ 44                  return json.load(response)
+ 45          except urllib.error.HTTPError as error:
+ 46              message = json.load(error)["error"]["message"]
+ 47              raise SystemExit(f"Помилка {error.code}: {message}") from error
+ 48  
+ 49  
+ 50  def run_test(client: ApiClient, stand_id: int, profile: dict, duration: int) -> int:
+ 51      """Планує одне випробування та очікує його завершення пристроєм."""
+ 52      run = client.request(
+ 53          "POST",
+ 54          "/runs",
+ 55          {
+ 56              "stand_id": stand_id,
+ 57              "profile_id": profile["id"],
+ 58              "duration_seconds": duration,
+ 59          },
+ 60      )
+ 61      while run["status"] in UNFINISHED:
+ 62          time.sleep(POLL_INTERVAL_SECONDS)
+ 63          run = client.request("GET", f"/runs/{run['id']}")
+ 64      print(f"Випробування № {run['id']}: {profile['name']} — {run['status']}")
+ 65      return run["id"]
+ 66  
+ 67  
+ 68  def print_comparison(result: dict) -> None:
+ 69      """Виводить таблицю порівняння та пояснення."""
+ 70      unit = result["temperature_unit"]
+ 71      print(f"\n{'Профіль':<24}{'Оцінка':>8}{'P, Вт':>9}{'Похибка, ' + unit:>14}"
+ 72            f"{'Усталення, с':>14}{'Економія, %':>13}")
+ 73      for item in result["ranking"]:
+ 74          print(
+ 75              f"{item['profile_name']:<24}{item['score']:>8.3f}"
+ 76              f"{item['average_power']:>9.3f}{item['tracking_error']:>14.2f}"
+ 77              f"{item['settling_seconds']:>14.1f}{item['saving_percent']:>13.1f}"
+ 78          )
+ 79      print()
+ 80      for sentence in result["explanation"]:
+ 81          print(sentence)
+ 82  
+ 83  
+ 84  def main() -> None:
+ 85      parser = argparse.ArgumentParser(description="Серія випробувань CoolBench")
+ 86      parser.add_argument("--server", default="https://127.0.0.1:8443")
+ 87      parser.add_argument("--certificate", help="файл сертифіката сервера")
+ 88      parser.add_argument("--email", default="engineer@coolbench.test")
+ 89      parser.add_argument("--password", required=True)
+ 90      parser.add_argument("--stand", type=int, default=1)
+ 91      parser.add_argument("--repeats", type=int, default=3)
+ 92      parser.add_argument("--duration", type=int, default=600)
+ 93      arguments = parser.parse_args()
+ 94  
+ 95      client = ApiClient(arguments.server, arguments.certificate)
+ 96      client.login(arguments.email, arguments.password)
+ 97      profiles = client.request("GET", "/profiles?status=approved")["items"]
+ 98      for _ in range(arguments.repeats):
+ 99          for profile in profiles:
+100              run_test(client, arguments.stand, profile, arguments.duration)
+101      print_comparison(
+102          client.request(
+103              "GET", f"/analytics/stands/{arguments.stand}/recommendation"
+104          )
+105      )
+106  
+107  
+108  if __name__ == "__main__":
+109      main()
+
+Файл manage.py:
+  1  """Команди керування серверною частиною CoolBench."""
+  2  
+  3  from __future__ import annotations
+  4  
+  5  import argparse
+  6  import getpass
+  7  import logging
+  8  import os
+  9  
+ 10  from sqlalchemy import select
+ 11  from werkzeug.security import generate_password_hash
+ 12  
+ 13  from coolbench.app import create_app
+ 14  from coolbench.models import (
+ 15      ControlMode,
+ 16      CoolingProfile,
+ 17      ProfileStatus,
+ 18      Role,
+ 19      Stand,
+ 20      User,
+ 21      utc_now,
+ 22  )
+ 23  from coolbench.security import hash_device_key
+ 24  from coolbench.services.certificates import issue_self_signed, key_path_for
+ 25  
+ 26  # Облікові дані призначені тільки для локальної демонстрації.
+ 27  DEMO_PASSWORD = "CoolBench-2026"
+ 28  DEMO_DEVICE_KEY = "demo-device-key-stand-1"
+ 29  DEMO_USERS = (
+ 30      ("admin@coolbench.test", "Адміністратор системи", Role.ADMINISTRATOR),
+ 31      ("engineer@coolbench.test", "Інженер стенда", Role.ENGINEER),
+ 32      ("operator@coolbench.test", "Оператор стенда", Role.OPERATOR),
+ 33  )
+ 34  DEMO_PROFILES = (
+ 35      {"name": "Максимальний обдув", "mode": ControlMode.FIXED, "fixed_duty": 100.0},
+ 36      {"name": "Гістерезис 1,5 °C", "mode": ControlMode.HYSTERESIS, "hysteresis": 1.5},
+ 37      {
+ 38          "name": "ПІД-регулятор",
+ 39          "mode": ControlMode.PID,
+ 40          "kp": 12.0,
+ 41          "ki": 0.15,
+ 42          "kd": 5.0,
+ 43          "min_duty": 15.0,
+ 44      },
+ 45  )
+ 46  DEMO_TARGET_TEMPERATURE = 35.0
+ 47  
+ 48  
+ 49  def create_administrator(session, email: str, password: str) -> None:
+ 50      """Додає обліковий запис першого адміністратора."""
+ 51      session.add(
+ 52          User(
+ 53              email=email.lower(),
+ 54              full_name="Адміністратор системи",
+ 55              password_hash=generate_password_hash(password),
+ 56              role=Role.ADMINISTRATOR.value,
+ 57              consent_at=utc_now(),
+ 58          )
+ 59      )
+ 60      session.commit()
+ 61  
+ 62  
+ 63  def seed_demo_data(session) -> bool:
+ 64      """Заповнює порожню базу демонстраційними даними."""
+ 65      if session.scalar(select(User.id).limit(1)):
+ 66          return False
+ 67      password_hash = generate_password_hash(DEMO_PASSWORD)
+ 68      for email, full_name, role in DEMO_USERS:
+ 69          session.add(
+ 70              User(
+ 71                  email=email,
+ 72                  full_name=full_name,
+ 73                  password_hash=password_hash,
+ 74                  role=role.value,
+ 75                  consent_at=utc_now(),
+ 76              )
+ 77          )
+ 78      session.add(
+ 79          Stand(
+ 80              name="Стенд № 1",
+ 81              location="Лабораторія, стіл 4",
+ 82              serial_number="CB-ESP32-0001",
+ 83              device_key_hash=hash_device_key(DEMO_DEVICE_KEY),
+ 84          )
+ 85      )
+ 86      for fields in DEMO_PROFILES:
+ 87          session.add(
+ 88              CoolingProfile(
+ 89                  **{**fields, "mode": fields["mode"].value},
+ 90                  target_temperature=DEMO_TARGET_TEMPERATURE,
+ 91                  status=ProfileStatus.APPROVED.value,
+ 92              )
+ 93          )
+ 94      session.commit()
+ 95      return True
+ 96  
+ 97  
+ 98  def run_server(app, host: str, port: int, use_https: bool) -> None:
+ 99      """Запускає багатопотоковий сервер, за потреби з TLS."""
+100      ssl_context = None
+101      if use_https:
+102          certificate = app.config["COOLBENCH"].certificate_path
+103          if not certificate.is_file():
+104              issue_self_signed(certificate)
+105          ssl_context = (str(certificate), str(key_path_for(certificate)))
+106      app.run(host=host, port=port, ssl_context=ssl_context, threaded=True)
+107  
+108  
+109  def build_parser() -> argparse.ArgumentParser:
+110      parser = argparse.ArgumentParser(description="Керування сервером CoolBench")
+111      commands = parser.add_subparsers(dest="command", required=True)
+112      administrator = commands.add_parser(
+113          "create-admin", help="створити першого адміністратора"
+114      )
+115      administrator.add_argument("email")
+116      commands.add_parser("seed-demo", help="додати демонстраційні дані")
+117      run = commands.add_parser("run", help="запустити сервер")
+118      run.add_argument("--host", default="127.0.0.1")
+119      run.add_argument("--port", type=int, default=8080)
+120      run.add_argument("--https", action="store_true", help="увімкнути TLS")
+121      return parser
+122  
+123  
+124  def main() -> None:
+125      logging.basicConfig(level=logging.INFO)
+126      arguments = build_parser().parse_args()
+127      app = create_app()
+128      if arguments.command == "run":
+129          run_server(app, arguments.host, arguments.port, arguments.https)
+130          return
+131      with app.extensions["session_factory"]() as session:
+132          if arguments.command == "create-admin":
+133              password = os.environ.get("COOLBENCH_ADMIN_PASSWORD") or getpass.getpass(
+134                  "Пароль адміністратора: "
+135              )
+136              create_administrator(session, arguments.email, password)
+137              print("Адміністратора створено.")
+138          elif seed_demo_data(session):
+139              print(f"Демонстраційні дані додано. Пароль: {DEMO_PASSWORD}")
+140          else:
+141              print("База вже містить дані, зміни не внесено.")
+142  
+143  
+144  if __name__ == "__main__":
+145      main()
+
