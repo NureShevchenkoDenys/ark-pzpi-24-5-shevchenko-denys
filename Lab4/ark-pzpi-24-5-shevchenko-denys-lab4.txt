@@ -1,0 +1,1170 @@
+Міністерство освіти і науки України
+Харківський національний університет радіоелектроніки
+
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+
+
+
+ЗВІТ
+до лабораторної роботи № 4
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Програмна система оптимізації режимів охолодження на сенсорному вентиляційному стенді. Програмний клієнт IoT-пристрою»
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-5
+Шевченко Денис Біролович
+
+Перевірив
+[посада викладача]
+[прізвище, ім’я, по батькові викладача лабораторних занять]
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Історію змін документа наведено в таблиці 1.1.
+Таблиця 1.1 — Історія змін звіту
+№ | Дата | Версія звіту | Опис змін
+1 | 25.12.2026 | 0.1 | Описано архітектуру пристрою та схему підключення
+2 | 25.12.2026 | 0.9 | Додано математичне оброблення, налаштування та діаграми
+3 | 25.12.2026 | 1.0 | Додано результати перевірки та хронологію відеозапису
+
+
+2 ЗАВДАННЯ
+
+Мета роботи — розробити програмний клієнт для IoT-пристрою вентиляційного стенда та забезпечити його взаємодію із серверною частиною системи CoolBench.
+Для досягнення мети потрібно виконати такі завдання:
+- обрати апаратну платформу, датчики та побудувати архітектуру програми;
+- побудувати діаграми прецедентів і діяльності;
+- реалізувати математичне оброблення показників і локальне регулювання;
+- реалізувати налаштування пристрою;
+- забезпечити роботу без зв’язку та безпечну реакцію на відмови;
+- перевірити програму.
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+
+3.1 Апаратна платформа
+
+Основою пристрою є мікроконтролер ESP32 [1], який має модуль Wi-Fi, апаратне формування широтно-імпульсного сигналу та енергонезалежну пам’ять. Склад стенда наведено в таблиці 3.1, а схему підключення — на рисунку 3.1.
+Таблиця 3.1 — Складові стенда
+Складова | Модель | Призначення | Підключення
+Мікроконтролер | ESP32 DevKit | Вимірювання, регулювання, зв’язок | —
+Датчик температури та вологості | DHT22 | Стан повітря | GPIO 4
+Датчик струму | INA219 | Споживання вентилятора | I2C: GPIO 21, 22
+Вентилятор 12 В із чотирма контактами | — | Охолодження | керування: GPIO 18, оберти: GPIO 19
+
+Рисунок 3.1 — Схема підключення складових стенда
+
+Вентилятор живиться від окремого джерела 12 В, а мікроконтролер керує ним сигналом із частотою 25 кГц. Датчик INA219 [2] вимірює спад напруги на шунті в колі вентилятора. Спільний провід живлення з’єднано, інакше сигнали не мали б однакового рівня відліку.
+
+3.2 Архітектура програми
+
+Програму створено мовою C++17. Її структуру показано на рисунку 3.2.
+Рисунок 3.2 — Архітектура програмного клієнта
+
+Головне рішення — відокремити логіку від обладнання. Каталог core містить регулятор, фільтр, буфер, обмін даними та налаштування й не використовує функцій ESP32. Доступ до датчиків, мережі та пам’яті відбувається через інтерфейси, описані у файлі ports.h:
+  1  // Інтерфейси, що відокремлюють логіку клієнта від апаратної платформи.
+  2  #pragma once
+  3  
+  4  #include <cstdint>
+  5  #include <string>
+  6  #include <vector>
+  7  
+  8  #include "settings.h"
+  9  
+ 10  namespace coolbench {
+ 11  
+ 12  // Датчики та вентилятор стенда.
+ 13  class StandHardware {
+ 14  public:
+ 15      virtual ~StandHardware() = default;
+ 16      virtual SensorReading read() = 0;
+ 17      virtual void setFanDuty(float percent) = 0;
+ 18  };
+ 19  
+ 20  // Результат передавання даних на сервер.
+ 21  enum class SendResult { Accepted, Rejected, Unavailable };
+ 22  
+ 23  // Канал зв'язку із серверною частиною.
+ 24  class ServerGateway {
+ 25  public:
+ 26      virtual ~ServerGateway() = default;
+ 27      virtual bool fetchAssignment(Assignment& assignment) = 0;
+ 28      virtual SendResult sendMeasurements(uint32_t runId,
+ 29                                          const std::vector<Measurement>& batch) = 0;
+ 30      virtual SendResult finishRun(uint32_t runId, bool isAborted) = 0;
+ 31  };
+ 32  
+ 33  // Енергонезалежне сховище налаштувань.
+ 34  class SettingsStorage {
+ 35  public:
+ 36      virtual ~SettingsStorage() = default;
+ 37      virtual DeviceSettings load() = 0;
+ 38      virtual void save(const DeviceSettings& settings) = 0;
+ 39      virtual void clear() = 0;
+ 40  };
+ 41  
+ 42  // Вивід діагностичних повідомлень.
+ 43  class Logger {
+ 44  public:
+ 45      virtual ~Logger() = default;
+ 46      virtual void info(const std::string& message) = 0;
+ 47  };
+ 48  
+ 49  }  // namespace coolbench
+
+Ці інтерфейси мають дві реалізації: для ESP32 та для симулятора на комп’ютері. Тому один і той самий код регулятора можна перевірити без мікроконтролера.
+Діаграму прецедентів показано на рисунку 3.3.
+Рисунок 3.3 — Діаграма прецедентів пристрою
+
+Оператор налаштовує пристрій через послідовний порт, а сервер видає завдання та приймає вимірювання. Регулювання вентилятора й захист стенда пристрій виконує самостійно.
+
+3.3 Алгоритм роботи
+
+Алгоритм одного циклу показано діаграмою діяльності на рисунку Б.1 в додатку Б. Пристрій має три стани: очікування завдання, випробування та завершення. Метод step не містить затримок, тому жодна дія не блокує інші:
+  1  void BenchClient::step(uint32_t nowMs) {
+  2      switch (state_) {
+  3          case State::Idle:
+  4              pollAssignment(nowMs);
+  5              break;
+  6          case State::Running:
+  7              controlFan(nowMs);
+  8              transmit(nowMs);
+  9              break;
+ 10          case State::Finishing:
+ 11              transmit(nowMs);
+ 12              completeRun(nowMs);
+ 13              break;
+ 14      }
+ 15  }
+
+Проміжки часу визначаються різницею беззнакових чисел. Такий спосіб дає правильний результат навіть після переповнення лічильника мілісекунд, яке відбувається приблизно через 49 діб.
+Якщо зв’язок зникає, пристрій продовжує регулювання, а вимірювання накопичуються в кільцевому буфері. Дані вилучаються з нього лише після підтвердження сервера:
+  1  void BenchClient::transmit(uint32_t nowMs) {
+  2      if (buffer_.size() == 0 || nowMs - lastTransmitMs_ < kTransmitIntervalMs) {
+  3          return;
+  4      }
+  5      lastTransmitMs_ = nowMs;
+  6      const auto batch = buffer_.peek(kBatchSize);
+  7      switch (gateway_.sendMeasurements(assignment_.runId, batch)) {
+  8          case SendResult::Accepted:
+  9              // Дані вилучаються лише після підтвердження сервера.
+ 10              buffer_.discard(batch.size());
+ 11              break;
+ 12          case SendResult::Rejected:
+ 13              logger_.info("Сервер закрив випробування");
+ 14              leaveRun();
+ 15              break;
+ 16          case SendResult::Unavailable:
+ 17              logger_.info("Немає зв'язку, у буфері " + std::to_string(buffer_.size()));
+ 18              break;
+ 19      }
+ 20  }
+
+Після перезавантаження пристрій отримує від сервера номер наступного вимірювання та продовжує випробування.
+
+3.4 Математичне оброблення показників
+
+Калібрування. Показники датчиків коригуються поправками, визначеними порівнянням з еталонним приладом:
+Tк = Tвим + ΔT,  Iк = kI * Iвим,  (3.1)
+де ΔT — поправка температури, °C; kI — масштабний множник струму.
+Фільтрація. Поодинокі викиди усуває медіана п’яти останніх значень, а випадковий шум — експоненційне згладжування:
+y(k) = y(k-1) + α * (m(k) - y(k-1)),  (3.2)
+де m(k) — медіана вікна; y(k) — згладжене значення; α = 0,4 — коефіцієнт згладжування.
+  1  float SignalFilter::update(float value) {
+  2      window_[position_] = value;
+  3      position_ = (position_ + 1) % kWindowSize;
+  4      const bool isFirst = count_ == 0;
+  5      count_ = std::min(count_ + 1, kWindowSize);
+  6  
+  7      const float current = median();
+  8      smoothed_ = isFirst ? current : smoothed_ + smoothing_ * (current - smoothed_);
+  9      return smoothed_;
+ 10  }
+
+Поєднання обрано тому, що саме лише згладжування розтягує викид на кілька наступних значень, а медіана повністю його відкидає.
+Регулювання. Для ПІД-профілю швидкість вентилятора визначається за формулою:
+u(t) = Kp * e(t) + Ki * sum(e(t) * Δt) + Kd * ΔT / Δt,  e(t) = T(t) - Tц,  (3.3)
+де u(t) — заповнення імпульсів, %; e(t) — похибка температури, °C; Kp, Ki, Kd — коефіцієнти регулятора.
+  1  float CoolingController::pidDuty(float temperature, float elapsedSeconds) {
+  2      // Для охолодження додатна похибка означає, що повітря тепліше за ціль.
+  3      const float error = temperature - profile_.targetTemperature;
+  4      float slope = 0.0F;
+  5      if (hasPrevious_ && elapsedSeconds > 0.0F) {
+  6          // Похідна температури, а не похибки, не реагує стрибком на зміну цілі.
+  7          slope = (temperature - previousTemperature_) / elapsedSeconds;
+  8      }
+  9      previousTemperature_ = temperature;
+ 10      hasPrevious_ = true;
+ 11  
+ 12      const float integral = integral_ + profile_.ki * error * elapsedSeconds;
+ 13      const float output = profile_.kp * error + integral + profile_.kd * slope;
+ 14      const float limited = clamp(output, profile_.minDuty, profile_.maxDuty);
+ 15  
+ 16      // Інтеграл накопичується, лише якщо це не поглиблює насичення виходу.
+ 17      const bool growsAboveLimit = output > limited && error > 0.0F;
+ 18      const bool growsBelowLimit = output < limited && error < 0.0F;
+ 19      if (!growsAboveLimit && !growsBelowLimit) {
+ 20          integral_ = integral;
+ 21      }
+ 22      return limited;
+ 23  }
+
+Обмежувати накопичення інтеграла необхідно: інакше під час тривалого нагрівання він зріс би надміру, і вентилятор ще довго працював би на повній швидкості після охолодження.
+Гістерезис. Вентилятор вмикається вище від верхньої межі та вимикається нижче від нижньої. Проміжна зона запобігає частим перемиканням:
+  1  float CoolingController::hysteresisDuty(float temperature) {
+  2      if (temperature > profile_.targetTemperature + profile_.hysteresis) {
+  3          isFanOn_ = true;
+  4      } else if (temperature < profile_.targetTemperature - profile_.hysteresis) {
+  5          isFanOn_ = false;
+  6      }
+  7      return isFanOn_ ? profile_.maxDuty : profile_.minDuty;
+  8  }
+
+Захист. Якщо температура досягла граничної або датчик не відповідає, вентилятор працює на повній швидкості незалежно від профілю. Після п’яти невдалих зчитувань поспіль випробування переривається.
+
+3.5 Налаштування пристрою
+
+Налаштування зберігаються в енергонезалежній пам’яті та змінюються командами через послідовний порт. Доступні команди та параметри наведено в таблиці 3.2.
+Таблиця 3.2 — Команди та параметри пристрою
+Команда або параметр | Призначення | Допустимі значення
+show | Показати налаштування, приховавши пароль і ключ | —
+set <параметр> <значення> | Змінити та зберегти параметр | залежить від параметра
+reset, restart | Відновити заводські значення, перезавантажити | —
+wifi_name, wifi_password | Доступ до бездротової мережі | непорожній текст
+server_url | Адреса сервера | https:// або http://
+device_key | Ключ пристрою, виданий сервером | непорожній текст
+temperature_offset, humidity_offset | Калібрувальні поправки | від −10 до 10
+current_scale | Множник струму | від 0,5 до 2
+sample_period_ms | Період вимірювань | від 200 до 5000 мс
+
+Значення перевіряється до збереження, тому помилка введення не пошкоджує робочі налаштування. Нові значення застосовуються без перезавантаження:
+  1  ConsoleReply SettingsConsole::execute(const std::string& line) {
+  2      std::istringstream input(line);
+  3      std::string command;
+  4      input >> command;
+  5      if (command == "show") {
+  6          return {describe()};
+  7      }
+  8      if (command == "set") {
+  9          std::string name;
+ 10          std::string value;
+ 11          input >> name;
+ 12          // Назва мережі та пароль можуть містити пробіли.
+ 13          std::getline(input >> std::ws, value);
+ 14          return assign(name, value);
+ 15      }
+ 16      if (command == "reset") {
+ 17          storage_.clear();
+ 18          settings_ = DeviceSettings{};
+ 19          return {"Відновлено заводські налаштування", ConsoleAction::SettingsChanged};
+ 20      }
+ 21      if (command == "restart") {
+ 22          return {"Перезавантаження", ConsoleAction::Restart};
+ 23      }
+ 24      return {kHelp};
+ 25  }
+
+Для захищеного обміну в програму вбудовується сертифікат сервера. З’єднання із сервером, сертифікат якого відрізняється, не встановлюється.
+
+3.6 Перевірка роботи
+
+Незалежну від обладнання частину перевірено 12 автоматизованими тестами: межі регулятора, обмеження інтеграла, фільтрацію, переповнення буфера, підрахунок енергії, розбір повідомлень, налаштування та реакцію на відмову датчика. Усі тести пройдено, компілятор не видав попереджень.
+Для перевірки взаємодії із сервером створено симулятор стенда, який обмінюється даними за допомогою бібліотеки WinHTTP [4]. Він розв’язує рівняння теплового балансу:
+C * dT/dt = P - (G0 + G1 * v) * (T - Tс),  (3.4)
+де C = 120 Дж/К — теплоємність; P = 20 Вт — потужність нагрівача; v — відносна швидкість вентилятора; Tс = 24 °C — температура приміщення; G0 = 0,3 Вт/К і G1 = 2,2 Вт/К — коефіцієнти тепловіддачі.
+За допомогою симулятора перевірено три аварійні ситуації, результати наведено в таблиці 3.3.
+Таблиця 3.3 — Перевірка реакції на відмови
+Відмова | Дія пристрою | Результат на сервері
+Зупинка вентилятора | Передає нульові оберти | Створено сповіщення про зупинку вентилятора
+Втрата зв’язку | Продовжує регулювання, накопичує дані | Після відновлення отримано безперервний ряд із 61 вимірювання
+Відмова датчика | Вмикає повний обдув | Випробування позначено як перерване
+
+Модуль для ESP32 перевірено на синтаксичну правильність із заглушками бібліотек. Збирання засобами PlatformIO [3] та випробування на фізичному мікроконтролері в межах цієї роботи не виконувалися, тому перед використанням на реальному стенді потрібно зібрати прошивку та відкалібрувати датчики. Відомості про відеозапис наведено в додатку А, код — у додатку В.
+
+4 ВИСНОВКИ
+
+Під час лабораторної роботи створено програмний клієнт IoT-пристрою, який вимірює стан повітря та споживання вентилятора, регулює його швидкість трьома способами та передає дані на сервер.
+Відокремлення логіки від обладнання дало змогу перевірити її тестами та симулятором. Локальне регулювання, буфер і повторне передавання зберігають дані під час втрати зв’язку, а захист від перегрівання не залежить від сервера. Подальша робота полягає у випробуванні прошивки на фізичному стенді.
+
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+
+1) Arduino core for the ESP32 : Documentation. Espressif Systems. URL: https://docs.espressif.com/projects/arduino-esp32/en/latest/ (дата звернення: 25.12.2026).
+2) INA219 : Zero-Drift, Bidirectional Current/Power Monitor With I2C Interface. Texas Instruments. URL: https://www.ti.com/product/INA219 (дата звернення: 25.12.2026).
+3) PlatformIO Documentation. PlatformIO. URL: https://docs.platformio.org/en/latest/ (дата звернення: 25.12.2026).
+4) About WinHTTP. Microsoft Learn. URL: https://learn.microsoft.com/en-us/windows/win32/winhttp/about-winhttp (дата звернення: 25.12.2026).
+
+ДОДАТОК А
+Відеозапис
+
+Посилання на відеозапис: [додати посилання на YouTube після завантаження відео]
+Хронологічний опис відеозапису:
+00:00 — Вступ: тема та мета роботи
+00:30 — Апаратна платформа та схема підключення
+01:25 — Архітектура програми
+02:20 — Алгоритм роботи та буфер
+03:20 — Математичне оброблення
+04:40 — Налаштування пристрою
+05:30 — Тести та запуск симулятора
+06:30 — Перевірка відмов
+07:35 — Висновки
+
+ДОДАТОК Б
+Діаграма діяльності
+
+Рисунок Б.1 — Діаграма діяльності: цикл роботи пристрою
+
+Цикл повторюється після кожного виклику функції loop.
+
+ДОДАТОК В
+Програмний код
+
+Посилання на код у репозиторії GitHub: https://github.com/NureShevchenkoDenys/ark-pzpi-24-5-shevchenko-denys/tree/main/Lab4
+
+В.1 Логіка пристрою
+
+Файл src/core/settings.h:
+  1  // Структури даних IoT-клієнта, незалежні від апаратної платформи.
+  2  #pragma once
+  3  
+  4  #include <cstdint>
+  5  #include <string>
+  6  
+  7  namespace coolbench {
+  8  
+  9  // Спосіб керування вентилятором.
+ 10  enum class ControlMode { Fixed, Hysteresis, Pid };
+ 11  
+ 12  // Локальні налаштування пристрою, що зберігаються в енергонезалежній пам'яті.
+ 13  struct DeviceSettings {
+ 14      std::string wifiName;
+ 15      std::string wifiPassword;
+ 16      std::string serverUrl;
+ 17      std::string deviceKey;
+ 18      float temperatureOffset = 0.0F;
+ 19      float humidityOffset = 0.0F;
+ 20      float currentScale = 1.0F;
+ 21      uint32_t samplePeriodMs = 1000;
+ 22  };
+ 23  
+ 24  // Параметри погодженого профілю охолодження, отримані від сервера.
+ 25  struct ControlProfile {
+ 26      ControlMode mode = ControlMode::Fixed;
+ 27      float targetTemperature = 30.0F;
+ 28      float fixedDuty = 100.0F;
+ 29      float hysteresis = 1.0F;
+ 30      float kp = 0.0F;
+ 31      float ki = 0.0F;
+ 32      float kd = 0.0F;
+ 33      float minDuty = 0.0F;
+ 34      float maxDuty = 100.0F;
+ 35  };
+ 36  
+ 37  // Завдання на випробування.
+ 38  struct Assignment {
+ 39      bool hasRun = false;
+ 40      uint32_t runId = 0;
+ 41      uint32_t durationSeconds = 0;
+ 42      uint32_t nextSequence = 0;
+ 43      float maxTemperature = 60.0F;
+ 44      float supplyVoltage = 12.0F;
+ 45      uint32_t reportIntervalSeconds = 5;
+ 46      ControlProfile profile;
+ 47  };
+ 48  
+ 49  // Показники датчиків за один цикл опитування.
+ 50  struct SensorReading {
+ 51      float temperature = 0.0F;
+ 52      float humidity = 0.0F;
+ 53      float current = 0.0F;
+ 54      uint32_t fanRpm = 0;
+ 55      bool isValid = false;
+ 56  };
+ 57  
+ 58  // Вимірювання, підготовлене до передавання на сервер.
+ 59  struct Measurement {
+ 60      uint32_t sequence = 0;
+ 61      float elapsedSeconds = 0.0F;
+ 62      float temperature = 0.0F;
+ 63      float humidity = 0.0F;
+ 64      float current = 0.0F;
+ 65      uint32_t fanRpm = 0;
+ 66      float duty = 0.0F;
+ 67  };
+ 68  
+ 69  }  // namespace coolbench
+
+Файл src/core/cooling_controller.cpp:
+  1  #include "cooling_controller.h"
+  2  
+  3  #include <algorithm>
+  4  
+  5  namespace coolbench {
+  6  
+  7  namespace {
+  8  
+  9  constexpr float kFullDuty = 100.0F;
+ 10  
+ 11  float clamp(float value, float low, float high) {
+ 12      return std::max(low, std::min(value, high));
+ 13  }
+ 14  
+ 15  }  // namespace
+ 16  
+ 17  void CoolingController::configure(const ControlProfile& profile, float maxTemperature) {
+ 18      profile_ = profile;
+ 19      maxTemperature_ = maxTemperature;
+ 20      resetState();
+ 21  }
+ 22  
+ 23  float CoolingController::update(float temperature, float elapsedSeconds) {
+ 24      // Захист від перегрівання діє незалежно від профілю та зв'язку із сервером.
+ 25      if (temperature >= maxTemperature_) {
+ 26          return failSafeDuty();
+ 27      }
+ 28      switch (profile_.mode) {
+ 29          case ControlMode::Hysteresis:
+ 30              return hysteresisDuty(temperature);
+ 31          case ControlMode::Pid:
+ 32              return pidDuty(temperature, elapsedSeconds);
+ 33          case ControlMode::Fixed:
+ 34          default:
+ 35              return clamp(profile_.fixedDuty, profile_.minDuty, profile_.maxDuty);
+ 36      }
+ 37  }
+ 38  
+ 39  float CoolingController::failSafeDuty() const {
+ 40      return kFullDuty;
+ 41  }
+ 42  
+ 43  float CoolingController::hysteresisDuty(float temperature) {
+ 44      if (temperature > profile_.targetTemperature + profile_.hysteresis) {
+ 45          isFanOn_ = true;
+ 46      } else if (temperature < profile_.targetTemperature - profile_.hysteresis) {
+ 47          isFanOn_ = false;
+ 48      }
+ 49      return isFanOn_ ? profile_.maxDuty : profile_.minDuty;
+ 50  }
+ 51  
+ 52  float CoolingController::pidDuty(float temperature, float elapsedSeconds) {
+ 53      // Для охолодження додатна похибка означає, що повітря тепліше за ціль.
+ 54      const float error = temperature - profile_.targetTemperature;
+ 55      float slope = 0.0F;
+ 56      if (hasPrevious_ && elapsedSeconds > 0.0F) {
+ 57          // Похідна температури, а не похибки, не реагує стрибком на зміну цілі.
+ 58          slope = (temperature - previousTemperature_) / elapsedSeconds;
+ 59      }
+ 60      previousTemperature_ = temperature;
+ 61      hasPrevious_ = true;
+ 62  
+ 63      const float integral = integral_ + profile_.ki * error * elapsedSeconds;
+ 64      const float output = profile_.kp * error + integral + profile_.kd * slope;
+ 65      const float limited = clamp(output, profile_.minDuty, profile_.maxDuty);
+ 66  
+ 67      // Інтеграл накопичується, лише якщо це не поглиблює насичення виходу.
+ 68      const bool growsAboveLimit = output > limited && error > 0.0F;
+ 69      const bool growsBelowLimit = output < limited && error < 0.0F;
+ 70      if (!growsAboveLimit && !growsBelowLimit) {
+ 71          integral_ = integral;
+ 72      }
+ 73      return limited;
+ 74  }
+ 75  
+ 76  void CoolingController::resetState() {
+ 77      integral_ = 0.0F;
+ 78      previousTemperature_ = 0.0F;
+ 79      hasPrevious_ = false;
+ 80      isFanOn_ = false;
+ 81  }
+ 82  
+ 83  }  // namespace coolbench
+
+Файл src/core/measurement_buffer.cpp:
+  1  #include "measurement_buffer.h"
+  2  
+  3  #include <algorithm>
+  4  
+  5  namespace coolbench {
+  6  
+  7  void MeasurementBuffer::push(const Measurement& measurement) {
+  8      items_[(head_ + size_) % kCapacity] = measurement;
+  9      if (size_ < kCapacity) {
+ 10          ++size_;
+ 11          return;
+ 12      }
+ 13      // Повний буфер втрачає найдавніше вимірювання, бо новіші цінніші.
+ 14      head_ = (head_ + 1) % kCapacity;
+ 15      ++lostCount_;
+ 16  }
+ 17  
+ 18  std::vector<Measurement> MeasurementBuffer::peek(std::size_t maxCount) const {
+ 19      const std::size_t count = std::min(maxCount, size_);
+ 20      std::vector<Measurement> batch;
+ 21      batch.reserve(count);
+ 22      for (std::size_t index = 0; index < count; ++index) {
+ 23          batch.push_back(items_[(head_ + index) % kCapacity]);
+ 24      }
+ 25      return batch;
+ 26  }
+ 27  
+ 28  void MeasurementBuffer::discard(std::size_t count) {
+ 29      const std::size_t removed = std::min(count, size_);
+ 30      head_ = (head_ + removed) % kCapacity;
+ 31      size_ -= removed;
+ 32  }
+ 33  
+ 34  void MeasurementBuffer::clear() {
+ 35      head_ = 0;
+ 36      size_ = 0;
+ 37      lostCount_ = 0;
+ 38  }
+ 39  
+ 40  }  // namespace coolbench
+
+Файл src/core/bench_client.cpp:
+  1  #include "bench_client.h"
+  2  
+  3  #include <algorithm>
+  4  #include <string>
+  5  
+  6  namespace coolbench {
+  7  
+  8  namespace {
+  9  
+ 10  constexpr uint32_t kPollIntervalMs = 5000;
+ 11  constexpr uint32_t kTransmitIntervalMs = 5000;
+ 12  constexpr std::size_t kBatchSize = 50;
+ 13  constexpr int kMaxFailedReads = 5;
+ 14  constexpr float kMsPerSecond = 1000.0F;
+ 15  
+ 16  }  // namespace
+ 17  
+ 18  BenchClient::BenchClient(StandHardware& hardware, ServerGateway& gateway, Logger& logger,
+ 19                           const DeviceSettings& settings)
+ 20      : hardware_(hardware), gateway_(gateway), logger_(logger), settings_(settings) {}
+ 21  
+ 22  void BenchClient::step(uint32_t nowMs) {
+ 23      switch (state_) {
+ 24          case State::Idle:
+ 25              pollAssignment(nowMs);
+ 26              break;
+ 27          case State::Running:
+ 28              controlFan(nowMs);
+ 29              transmit(nowMs);
+ 30              break;
+ 31          case State::Finishing:
+ 32              transmit(nowMs);
+ 33              completeRun(nowMs);
+ 34              break;
+ 35      }
+ 36  }
+ 37  
+ 38  void BenchClient::pollAssignment(uint32_t nowMs) {
+ 39      // Різниця беззнакових чисел правильна і після переповнення лічильника часу.
+ 40      if (hasPolled_ && nowMs - lastPollMs_ < kPollIntervalMs) {
+ 41          return;
+ 42      }
+ 43      hasPolled_ = true;
+ 44      lastPollMs_ = nowMs;
+ 45      Assignment assignment;
+ 46      if (!gateway_.fetchAssignment(assignment)) {
+ 47          logger_.info("Сервер недоступний, повторна спроба через 5 с");
+ 48          return;
+ 49      }
+ 50      if (assignment.hasRun) {
+ 51          assignment_ = assignment;
+ 52          startRun(nowMs);
+ 53      }
+ 54  }
+ 55  
+ 56  void BenchClient::startRun(uint32_t nowMs) {
+ 57      controller_.configure(assignment_.profile, assignment_.maxTemperature);
+ 58      energy_.reset();
+ 59      buffer_.clear();
+ 60      temperatureFilter_.reset();
+ 61      humidityFilter_.reset();
+ 62      currentFilter_.reset();
+ 63  
+ 64      // Після перезавантаження випробування продовжується з останнього запису.
+ 65      nextSequence_ = assignment_.nextSequence;
+ 66      resumedSeconds_ = static_cast<float>(nextSequence_ * assignment_.reportIntervalSeconds);
+ 67      runStartMs_ = nowMs;
+ 68      lastSampleMs_ = nowMs - settings_.samplePeriodMs;
+ 69      lastTransmitMs_ = nowMs;
+ 70      failedReads_ = 0;
+ 71      isAborted_ = false;
+ 72      state_ = State::Running;
+ 73      logger_.info("Розпочато випробування № " + std::to_string(assignment_.runId));
+ 74  }
+ 75  
+ 76  void BenchClient::controlFan(uint32_t nowMs) {
+ 77      const uint32_t sinceSampleMs = nowMs - lastSampleMs_;
+ 78      if (sinceSampleMs < settings_.samplePeriodMs) {
+ 79          return;
+ 80      }
+ 81      lastSampleMs_ = nowMs;
+ 82      const SensorReading reading = readCalibrated();
+ 83      if (!reading.isValid) {
+ 84          handleSensorFailure();
+ 85          return;
+ 86      }
+ 87      failedReads_ = 0;
+ 88  
+ 89      const float interval = static_cast<float>(sinceSampleMs) / kMsPerSecond;
+ 90      energy_.update(assignment_.supplyVoltage, reading.current, interval);
+ 91      duty_ = controller_.update(reading.temperature, interval);
+ 92      hardware_.setFanDuty(duty_);
+ 93  
+ 94      const float elapsed =
+ 95          resumedSeconds_ + static_cast<float>(nowMs - runStartMs_) / kMsPerSecond;
+ 96      const auto nextReport =
+ 97          static_cast<float>(nextSequence_ * assignment_.reportIntervalSeconds);
+ 98      if (elapsed >= nextReport) {
+ 99          storeMeasurement(reading, elapsed);
+100      }
+101      if (elapsed >= static_cast<float>(assignment_.durationSeconds)) {
+102          state_ = State::Finishing;
+103      }
+104  }
+105  
+106  SensorReading BenchClient::readCalibrated() {
+107      SensorReading reading = hardware_.read();
+108      if (!reading.isValid) {
+109          return reading;
+110      }
+111      reading.temperature =
+112          temperatureFilter_.update(reading.temperature + settings_.temperatureOffset);
+113      const float humidity =
+114          humidityFilter_.update(reading.humidity + settings_.humidityOffset);
+115      reading.humidity = std::max(0.0F, std::min(humidity, 100.0F));
+116      reading.current =
+117          std::max(0.0F, currentFilter_.update(reading.current * settings_.currentScale));
+118      return reading;
+119  }
+120  
+121  void BenchClient::handleSensorFailure() {
+122      // Без достовірної температури безпечним є лише максимальний обдув.
+123      duty_ = controller_.failSafeDuty();
+124      hardware_.setFanDuty(duty_);
+125      if (++failedReads_ >= kMaxFailedReads) {
+126          logger_.info("Датчик не відповідає, випробування перервано");
+127          isAborted_ = true;
+128          state_ = State::Finishing;
+129      }
+130  }
+131  
+132  void BenchClient::storeMeasurement(const SensorReading& reading, float elapsedSeconds) {
+133      Measurement measurement;
+134      measurement.sequence = nextSequence_++;
+135      measurement.elapsedSeconds = elapsedSeconds;
+136      measurement.temperature = reading.temperature;
+137      measurement.humidity = reading.humidity;
+138      measurement.current = reading.current;
+139      measurement.fanRpm = reading.fanRpm;
+140      measurement.duty = duty_;
+141      buffer_.push(measurement);
+142  }
+143  
+144  void BenchClient::transmit(uint32_t nowMs) {
+145      if (buffer_.size() == 0 || nowMs - lastTransmitMs_ < kTransmitIntervalMs) {
+146          return;
+147      }
+148      lastTransmitMs_ = nowMs;
+149      const auto batch = buffer_.peek(kBatchSize);
+150      switch (gateway_.sendMeasurements(assignment_.runId, batch)) {
+151          case SendResult::Accepted:
+152              // Дані вилучаються лише після підтвердження сервера.
+153              buffer_.discard(batch.size());
+154              break;
+155          case SendResult::Rejected:
+156              logger_.info("Сервер закрив випробування");
+157              leaveRun();
+158              break;
+159          case SendResult::Unavailable:
+160              logger_.info("Немає зв'язку, у буфері " + std::to_string(buffer_.size()));
+161              break;
+162      }
+163  }
+164  
+165  void BenchClient::completeRun(uint32_t nowMs) {
+166      if (state_ != State::Finishing || buffer_.size() > 0) {
+167          return;
+168      }
+169      if (hasPolled_ && nowMs - lastPollMs_ < kPollIntervalMs) {
+170          return;
+171      }
+172      lastPollMs_ = nowMs;
+173      if (gateway_.finishRun(assignment_.runId, isAborted_) != SendResult::Unavailable) {
+174          logger_.info("Випробування завершено, енергія " +
+175                       std::to_string(energy_.wattHours()) + " Вт·год");
+176          leaveRun();
+177      }
+178  }
+179  
+180  void BenchClient::leaveRun() {
+181      duty_ = 0.0F;
+182      hardware_.setFanDuty(duty_);
+183      buffer_.clear();
+184      state_ = State::Idle;
+185  }
+186  
+187  }  // namespace coolbench
+
+Файл src/core/settings_console.cpp:
+  1  #include "settings_console.h"
+  2  
+  3  #include <cmath>
+  4  #include <cstdlib>
+  5  #include <sstream>
+  6  
+  7  namespace coolbench {
+  8  
+  9  namespace {
+ 10  
+ 11  constexpr float kMaxOffset = 10.0F;
+ 12  constexpr float kMinScale = 0.5F;
+ 13  constexpr float kMaxScale = 2.0F;
+ 14  constexpr float kMinPeriodMs = 200.0F;
+ 15  constexpr float kMaxPeriodMs = 5000.0F;
+ 16  
+ 17  const char* const kHelp =
+ 18      "help | show | set <параметр> <значення> | reset | restart\n"
+ 19      "Параметри: wifi_name, wifi_password, server_url, device_key,\n"
+ 20      "temperature_offset, humidity_offset, current_scale, sample_period_ms";
+ 21  
+ 22  // Перетворює весь рядок на число в заданих межах.
+ 23  bool parseNumber(const std::string& text, float low, float high, float& result) {
+ 24      char* end = nullptr;
+ 25      const float value = std::strtof(text.c_str(), &end);
+ 26      const bool isComplete = !text.empty() && *end == '\0';
+ 27      if (!isComplete || !std::isfinite(value) || value < low || value > high) {
+ 28          return false;
+ 29      }
+ 30      result = value;
+ 31      return true;
+ 32  }
+ 33  
+ 34  bool isServerUrl(const std::string& value) {
+ 35      return value.rfind("https://", 0) == 0 || value.rfind("http://", 0) == 0;
+ 36  }
+ 37  
+ 38  std::string mask(const std::string& secret) {
+ 39      return secret.empty() ? "(не задано)" : "********";
+ 40  }
+ 41  
+ 42  }  // namespace
+ 43  
+ 44  SettingsConsole::SettingsConsole(SettingsStorage& storage)
+ 45      : storage_(storage), settings_(storage.load()) {}
+ 46  
+ 47  ConsoleReply SettingsConsole::execute(const std::string& line) {
+ 48      std::istringstream input(line);
+ 49      std::string command;
+ 50      input >> command;
+ 51      if (command == "show") {
+ 52          return {describe()};
+ 53      }
+ 54      if (command == "set") {
+ 55          std::string name;
+ 56          std::string value;
+ 57          input >> name;
+ 58          // Назва мережі та пароль можуть містити пробіли.
+ 59          std::getline(input >> std::ws, value);
+ 60          return assign(name, value);
+ 61      }
+ 62      if (command == "reset") {
+ 63          storage_.clear();
+ 64          settings_ = DeviceSettings{};
+ 65          return {"Відновлено заводські налаштування", ConsoleAction::SettingsChanged};
+ 66      }
+ 67      if (command == "restart") {
+ 68          return {"Перезавантаження", ConsoleAction::Restart};
+ 69      }
+ 70      return {kHelp};
+ 71  }
+ 72  
+ 73  ConsoleReply SettingsConsole::assign(const std::string& name, const std::string& value) {
+ 74      bool isValid = !value.empty();
+ 75      float number = 0.0F;
+ 76      if (name == "wifi_name" && isValid) {
+ 77          settings_.wifiName = value;
+ 78      } else if (name == "wifi_password" && isValid) {
+ 79          settings_.wifiPassword = value;
+ 80      } else if (name == "server_url" && isServerUrl(value)) {
+ 81          settings_.serverUrl = value;
+ 82      } else if (name == "device_key" && isValid) {
+ 83          settings_.deviceKey = value;
+ 84      } else if (name == "temperature_offset" &&
+ 85                 parseNumber(value, -kMaxOffset, kMaxOffset, number)) {
+ 86          settings_.temperatureOffset = number;
+ 87      } else if (name == "humidity_offset" &&
+ 88                 parseNumber(value, -kMaxOffset, kMaxOffset, number)) {
+ 89          settings_.humidityOffset = number;
+ 90      } else if (name == "current_scale" &&
+ 91                 parseNumber(value, kMinScale, kMaxScale, number)) {
+ 92          settings_.currentScale = number;
+ 93      } else if (name == "sample_period_ms" &&
+ 94                 parseNumber(value, kMinPeriodMs, kMaxPeriodMs, number)) {
+ 95          settings_.samplePeriodMs = static_cast<uint32_t>(number);
+ 96      } else {
+ 97          isValid = false;
+ 98      }
+ 99      if (!isValid) {
+100          return {"Невідомий параметр або неприпустиме значення"};
+101      }
+102      storage_.save(settings_);
+103      return {"Збережено: " + name, ConsoleAction::SettingsChanged};
+104  }
+105  
+106  std::string SettingsConsole::describe() const {
+107      std::ostringstream output;
+108      output << "wifi_name = " << settings_.wifiName << '\n'
+109             << "wifi_password = " << mask(settings_.wifiPassword) << '\n'
+110             << "server_url = " << settings_.serverUrl << '\n'
+111             << "device_key = " << mask(settings_.deviceKey) << '\n'
+112             << "temperature_offset = " << settings_.temperatureOffset << '\n'
+113             << "humidity_offset = " << settings_.humidityOffset << '\n'
+114             << "current_scale = " << settings_.currentScale << '\n'
+115             << "sample_period_ms = " << settings_.samplePeriodMs;
+116      return output.str();
+117  }
+118  
+119  }  // namespace coolbench
+
+
+В.2 Модулі ESP32
+
+Файл src/esp32/esp32_platform.cpp:
+  1  #include "esp32_platform.h"
+  2  
+  3  #include <HTTPClient.h>
+  4  #include <WiFi.h>
+  5  #include <WiFiClientSecure.h>
+  6  #include <Wire.h>
+  7  
+  8  #include "../core/protocol.h"
+  9  #include "server_certificate.h"
+ 10  
+ 11  using coolbench::DeviceSettings;
+ 12  using coolbench::SendResult;
+ 13  
+ 14  namespace {
+ 15  
+ 16  constexpr int kFanPwmPin = 18;
+ 17  constexpr int kTachometerPin = 19;
+ 18  constexpr int kPwmChannel = 0;
+ 19  constexpr int kPwmFrequencyHz = 25000;
+ 20  constexpr int kPwmResolutionBits = 8;
+ 21  constexpr float kMaxPwmValue = 255.0F;
+ 22  
+ 23  constexpr uint32_t kClimatePeriodMs = 2000;
+ 24  constexpr uint32_t kTachometerPeriodMs = 1000;
+ 25  constexpr uint32_t kPulsesPerRevolution = 2;
+ 26  constexpr uint32_t kMsPerMinute = 60000;
+ 27  
+ 28  constexpr uint8_t kCurrentSensorAddress = 0x40;
+ 29  constexpr uint8_t kShuntVoltageRegister = 0x01;
+ 30  // INA219: крок 10 мкВ на шунті 0,1 Ом відповідає 0,1 мА.
+ 31  constexpr float kAmperesPerStep = 0.0001F;
+ 32  
+ 33  constexpr int kHttpTimeoutMs = 4000;
+ 34  const char* const kPreferencesNamespace = "coolbench";
+ 35  const char* const kApiPrefix = "/api/v1/device";
+ 36  
+ 37  volatile uint32_t tachometerPulses = 0;
+ 38  
+ 39  void IRAM_ATTR countTachometerPulse() {
+ 40      tachometerPulses = tachometerPulses + 1;
+ 41  }
+ 42  
+ 43  SendResult toSendResult(int status) {
+ 44      if (coolbench::isAcceptedStatus(status)) {
+ 45          return SendResult::Accepted;
+ 46      }
+ 47      return coolbench::isRejectedStatus(status) ? SendResult::Rejected
+ 48                                                 : SendResult::Unavailable;
+ 49  }
+ 50  
+ 51  }  // namespace
+ 52  
+ 53  void Esp32Hardware::begin() {
+ 54      Wire.begin();
+ 55      climateSensor_.begin();
+ 56      pinMode(kTachometerPin, INPUT_PULLUP);
+ 57      attachInterrupt(digitalPinToInterrupt(kTachometerPin), countTachometerPulse, FALLING);
+ 58      ledcSetup(kPwmChannel, kPwmFrequencyHz, kPwmResolutionBits);
+ 59      ledcAttachPin(kFanPwmPin, kPwmChannel);
+ 60      setFanDuty(0.0F);
+ 61  }
+ 62  
+ 63  coolbench::SensorReading Esp32Hardware::read() {
+ 64      const uint32_t now = millis();
+ 65      // DHT22 оновлює показники не частіше ніж раз на дві секунди.
+ 66      if (std::isnan(temperature_) || now - lastClimateMs_ >= kClimatePeriodMs) {
+ 67          lastClimateMs_ = now;
+ 68          temperature_ = climateSensor_.readTemperature();
+ 69          humidity_ = climateSensor_.readHumidity();
+ 70      }
+ 71      coolbench::SensorReading reading;
+ 72      bool isCurrentValid = false;
+ 73      reading.temperature = temperature_;
+ 74      reading.humidity = humidity_;
+ 75      reading.current = readCurrent(isCurrentValid);
+ 76      reading.fanRpm = readFanRpm();
+ 77      reading.isValid =
+ 78          isCurrentValid && !std::isnan(temperature_) && !std::isnan(humidity_);
+ 79      return reading;
+ 80  }
+ 81  
+ 82  void Esp32Hardware::setFanDuty(float percent) {
+ 83      const float value = percent / 100.0F * kMaxPwmValue;
+ 84      ledcWrite(kPwmChannel, static_cast<uint32_t>(lroundf(value)));
+ 85  }
+ 86  
+ 87  float Esp32Hardware::readCurrent(bool& isValid) {
+ 88      Wire.beginTransmission(kCurrentSensorAddress);
+ 89      Wire.write(kShuntVoltageRegister);
+ 90      isValid = Wire.endTransmission() == 0 &&
+ 91                Wire.requestFrom(static_cast<int>(kCurrentSensorAddress), 2) == 2;
+ 92      if (!isValid) {
+ 93          return 0.0F;
+ 94      }
+ 95      const int high = Wire.read();
+ 96      const int low = Wire.read();
+ 97      const auto raw = static_cast<int16_t>((high << 8) | low);
+ 98      return static_cast<float>(raw) * kAmperesPerStep;
+ 99  }
+100  
+101  uint32_t Esp32Hardware::readFanRpm() {
+102      const uint32_t now = millis();
+103      const uint32_t interval = now - lastTachometerMs_;
+104      if (interval >= kTachometerPeriodMs) {
+105          // Лічильник змінюється в перериванні, тому його читання є атомарним.
+106          noInterrupts();
+107          const uint32_t pulses = tachometerPulses;
+108          tachometerPulses = 0;
+109          interrupts();
+110          lastTachometerMs_ = now;
+111          fanRpm_ = pulses * kMsPerMinute / (kPulsesPerRevolution * interval);
+112      }
+113      return fanRpm_;
+114  }
+115  
+116  DeviceSettings Esp32Storage::load() {
+117      DeviceSettings settings;
+118      preferences_.begin(kPreferencesNamespace, true);
+119      settings.wifiName = preferences_.getString("wifi_name", "").c_str();
+120      settings.wifiPassword = preferences_.getString("wifi_pass", "").c_str();
+121      settings.serverUrl = preferences_.getString("server_url", "").c_str();
+122      settings.deviceKey = preferences_.getString("device_key", "").c_str();
+123      settings.temperatureOffset = preferences_.getFloat("temp_offset", 0.0F);
+124      settings.humidityOffset = preferences_.getFloat("hum_offset", 0.0F);
+125      settings.currentScale = preferences_.getFloat("cur_scale", 1.0F);
+126      settings.samplePeriodMs = preferences_.getUInt("sample_ms", settings.samplePeriodMs);
+127      preferences_.end();
+128      return settings;
+129  }
+130  
+131  void Esp32Storage::save(const DeviceSettings& settings) {
+132      preferences_.begin(kPreferencesNamespace, false);
+133      preferences_.putString("wifi_name", settings.wifiName.c_str());
+134      preferences_.putString("wifi_pass", settings.wifiPassword.c_str());
+135      preferences_.putString("server_url", settings.serverUrl.c_str());
+136      preferences_.putString("device_key", settings.deviceKey.c_str());
+137      preferences_.putFloat("temp_offset", settings.temperatureOffset);
+138      preferences_.putFloat("hum_offset", settings.humidityOffset);
+139      preferences_.putFloat("cur_scale", settings.currentScale);
+140      preferences_.putUInt("sample_ms", settings.samplePeriodMs);
+141      preferences_.end();
+142  }
+143  
+144  void Esp32Storage::clear() {
+145      preferences_.begin(kPreferencesNamespace, false);
+146      preferences_.clear();
+147      preferences_.end();
+148  }
+149  
+150  void Esp32Gateway::configure(const DeviceSettings& settings) {
+151      settings_ = settings;
+152      WiFi.mode(WIFI_STA);
+153      WiFi.setAutoReconnect(true);
+154      if (!settings_.wifiName.empty()) {
+155          WiFi.begin(settings_.wifiName.c_str(), settings_.wifiPassword.c_str());
+156      }
+157  }
+158  
+159  bool Esp32Gateway::fetchAssignment(coolbench::Assignment& assignment) {
+160      std::string response;
+161      const int status = request("GET", "/assignment", "", response);
+162      return coolbench::isAcceptedStatus(status) &&
+163             coolbench::parseAssignment(response, assignment);
+164  }
+165  
+166  SendResult Esp32Gateway::sendMeasurements(
+167      uint32_t runId, const std::vector<coolbench::Measurement>& batch) {
+168      std::string response;
+169      const std::string path = "/runs/" + std::to_string(runId) + "/measurements";
+170      return toSendResult(
+171          request("POST", path, coolbench::serializeMeasurements(batch), response));
+172  }
+173  
+174  SendResult Esp32Gateway::finishRun(uint32_t runId, bool isAborted) {
+175      std::string response;
+176      const std::string path = "/runs/" + std::to_string(runId) + "/finish";
+177      const std::string body = isAborted ? "{\"aborted\":true}" : "{\"aborted\":false}";
+178      return toSendResult(request("POST", path, body, response));
+179  }
+180  
+181  int Esp32Gateway::request(const char* method, const std::string& path,
+182                            const std::string& body, std::string& response) {
+183      if (WiFi.status() != WL_CONNECTED) {
+184          return -1;
+185      }
+186      const bool isSecure = settings_.serverUrl.rfind("https://", 0) == 0;
+187      WiFiClientSecure secureClient;
+188      WiFiClient plainClient;
+189      secureClient.setCACert(kServerCertificate);
+190  
+191      HTTPClient http;
+192      http.setTimeout(kHttpTimeoutMs);
+193      const String url = (settings_.serverUrl + kApiPrefix + path).c_str();
+194      const bool isStarted =
+195          isSecure ? http.begin(secureClient, url) : http.begin(plainClient, url);
+196      if (!isStarted) {
+197          return -1;
+198      }
+199      http.addHeader("Content-Type", "application/json");
+200      http.addHeader("X-Device-Key", settings_.deviceKey.c_str());
+201      const int status = http.sendRequest(method, String(body.c_str()));
+202      if (status > 0) {
+203          response = http.getString().c_str();
+204      }
+205      http.end();
+206      return status;
+207  }
+
+Файл src/esp32/main.cpp:
+  1  // Точка входу прошивки ESP32.
+  2  #include <Arduino.h>
+  3  
+  4  #include <memory>
+  5  
+  6  #include "../core/bench_client.h"
+  7  #include "../core/settings_console.h"
+  8  #include "esp32_platform.h"
+  9  
+ 10  namespace {
+ 11  
+ 12  constexpr unsigned long kSerialSpeed = 115200;
+ 13  constexpr std::size_t kMaxCommandLength = 200;
+ 14  
+ 15  Esp32Hardware hardware;
+ 16  Esp32Storage storage;
+ 17  Esp32Gateway gateway;
+ 18  SerialLogger logger;
+ 19  std::unique_ptr<coolbench::SettingsConsole> console;
+ 20  std::unique_ptr<coolbench::BenchClient> client;
+ 21  std::string commandLine;
+ 22  
+ 23  void executeCommand() {
+ 24      const auto reply = console->execute(commandLine);
+ 25      commandLine.clear();
+ 26      Serial.println(reply.text.c_str());
+ 27      if (reply.action == coolbench::ConsoleAction::Restart) {
+ 28          ESP.restart();
+ 29      }
+ 30      if (reply.action == coolbench::ConsoleAction::SettingsChanged) {
+ 31          gateway.configure(console->settings());
+ 32          client->applySettings(console->settings());
+ 33      }
+ 34  }
+ 35  
+ 36  void readConsole() {
+ 37      while (Serial.available() > 0) {
+ 38          const char symbol = static_cast<char>(Serial.read());
+ 39          if (symbol == '\n') {
+ 40              executeCommand();
+ 41          } else if (symbol != '\r' && commandLine.size() < kMaxCommandLength) {
+ 42              commandLine += symbol;
+ 43          }
+ 44      }
+ 45  }
+ 46  
+ 47  }  // namespace
+ 48  
+ 49  void setup() {
+ 50      Serial.begin(kSerialSpeed);
+ 51      hardware.begin();
+ 52      console.reset(new coolbench::SettingsConsole(storage));
+ 53      gateway.configure(console->settings());
+ 54      client.reset(
+ 55          new coolbench::BenchClient(hardware, gateway, logger, console->settings()));
+ 56      Serial.println("CoolBench: введіть help для переліку команд");
+ 57  }
+ 58  
+ 59  void loop() {
+ 60      readConsole();
+ 61      client->step(millis());
+ 62      delay(10);
+ 63  }
+
+
+В.3 Модель стенда
+
+Файл src/simulator/thermal_model.cpp:
+  1  #include "thermal_model.h"
+  2  
+  3  #include <algorithm>
+  4  #include <cmath>
+  5  
+  6  namespace {
+  7  
+  8  constexpr double kAmbientTemperature = 24.0;
+  9  constexpr double kHeaterPower = 20.0;         // Вт
+ 10  constexpr double kHeatCapacity = 120.0;       // Дж/К
+ 11  constexpr double kPassiveConductance = 0.3;   // Вт/К
+ 12  constexpr double kForcedConductance = 2.2;    // Вт/К за повної швидкості
+ 13  constexpr double kFanTimeConstant = 1.5;      // с
+ 14  constexpr double kMaxFanRpm = 2400.0;
+ 15  constexpr double kIdleCurrent = 0.02;         // А
+ 16  constexpr double kFanCurrent = 0.33;          // А за повної швидкості
+ 17  constexpr double kWaterVapourPressure = 1200.0;  // Па
+ 18  
+ 19  // Тиск насиченої водяної пари за формулою Магнуса, Па.
+ 20  double saturationPressure(double celsius) {
+ 21      return 611.2 * std::exp(17.62 * celsius / (243.12 + celsius));
+ 22  }
+ 23  
+ 24  }  // namespace
+ 25  
+ 26  void SimulatedStand::advance(double seconds) {
+ 27      const double targetSpeed = isFanBlocked_ ? 0.0 : duty_;
+ 28      fanSpeed_ += (targetSpeed - fanSpeed_) * (1.0 - std::exp(-seconds / kFanTimeConstant));
+ 29  
+ 30      // Рівняння теплового балансу: C * dT/dt = P - G * (T - Tс).
+ 31      const double conductance = kPassiveConductance + kForcedConductance * fanSpeed_;
+ 32      const double heatFlow = kHeaterPower - conductance * (temperature_ - kAmbientTemperature);
+ 33      temperature_ += heatFlow / kHeatCapacity * seconds;
+ 34  }
+ 35  
+ 36  coolbench::SensorReading SimulatedStand::read() {
+ 37      coolbench::SensorReading reading;
+ 38      const double humidity = kWaterVapourPressure / saturationPressure(temperature_) * 100.0;
+ 39      // За законами подібності споживання вентилятора пропорційне кубу швидкості.
+ 40      const double current = kIdleCurrent + kFanCurrent * std::pow(fanSpeed_, 3.0);
+ 41      reading.temperature = static_cast<float>(temperature_ + noise(0.1));
+ 42      reading.humidity = static_cast<float>(humidity + noise(0.5));
+ 43      reading.current = static_cast<float>(std::max(0.0, current + noise(0.002)));
+ 44      reading.fanRpm = static_cast<uint32_t>(kMaxFanRpm * fanSpeed_);
+ 45      reading.isValid = !isSensorFaulty_;
+ 46      return reading;
+ 47  }
+ 48  
+ 49  double SimulatedStand::noise(double deviation) {
+ 50      return std::normal_distribution<double>(0.0, deviation)(generator_);
+ 51  }
+
