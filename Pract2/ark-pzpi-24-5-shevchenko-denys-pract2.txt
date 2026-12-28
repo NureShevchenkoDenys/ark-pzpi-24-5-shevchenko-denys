@@ -1,0 +1,829 @@
+Міністерство освіти і науки України
+Харківський національний університет радіоелектроніки
+
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+
+
+
+ЗВІТ
+до практичного завдання № 2
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Методи рефакторингу програмного коду: приховування делегування, заміна значення посиланням, введення твердження»
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-5
+Шевченко Денис Біролович
+
+Перевірив
+ст. викладач катедри ПІ
+Сокорчук Ігор Петрович
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Історію змін документа наведено в таблиці 1.1.
+Таблиця 1.1 — Історія змін звіту
+№ | Дата | Версія звіту | Опис змін
+1 | 25.12.2026 | 0.1 | Створено структуру звіту, обрано програму та методи рефакторингу
+2 | 25.12.2026 | 0.9 | Виконано рефакторинг, описано код до та після змін, проведено порівняльну перевірку
+3 | 25.12.2026 | 1.0 | Додано слайди презентації, хронологію відеозапису та програмний код
+
+
+2 ЗАВДАННЯ
+
+Мета роботи — навчитися розпізнавати недоліки структури програмного коду та усувати їх методами рефакторингу, описаними Мартіном Фаулером [1], не змінюючи видимої поведінки програми.
+Для досягнення мети потрібно виконати такі завдання:
+- обрати три методи рефакторингу, які не використали інші студенти;
+- знайти у власному програмному коді проблеми, для яких призначені ці методи;
+- описати кожну проблему, показати код до та після застосування методу, пояснити переваги;
+- довести, що поведінка програми не змінилася;
+- підготувати презентацію, відеозапис доповіді та звіт.
+Обрані методи: «Приховування делегування» (Hide Delegate), «Заміна значення посиланням» (Change Value to Reference), «Введення твердження» (Introduce Assertion).
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+
+3.1 Програма, обрана для рефакторингу
+
+Для роботи використано власний навчальний застосунок «Довідник лікаря» (проєкт DoctorGuideApp2), написаний мовою C# з графічним інтерфейсом Windows Forms. Користувач обирає хворобу, а програма формує рецепт: показує симптоми, процедури та призначені ліки, перевіряє їх залишок на складі, за потреби пропонує замінник і зменшує залишки. Довідник містить 30 хвороб і 90 назв ліків.
+Перед рефакторингом довелося усунути помилку, яка не давала зібрати проєкт: перший рядок файлу Class1.cs містив пошкоджену директиву usiusing System;. Логіку програми при цьому не змінено. Проєкт перенесено на .NET 10, щоб збирати його з командного рядка.
+Зв’язки класів до рефакторингу показано на рисунку 3.1. Форма знає не лише про склад, а й про внутрішню будову списку ліків, а хвороби та ліки пов’язані тільки текстовими назвами.
+Рисунок 3.1 — Класи застосунку до рефакторингу
+
+Основні недоліки, помічені під час аналізу коду:
+- обробник кнопки тричі шукає ліки у списку складу та самостійно змінює їх кількість;
+- назва ліків використовується як ключ, тому помилку в назві компілятор не виявить;
+- припущення щодо додатної кількості та наявності ліків у довіднику ніде не записані.
+
+3.2 Перевірка незмінності поведінки
+
+Рефакторинг за визначенням не змінює видимої поведінки програми, тому перед змінами створено характеризаційний тест. Він програмно обирає хвороби та викликає обробник кнопки, після чого записує до протоколу текст рецепта й залишки всіх 90 ліків. Тест формує 2000 рецептів, половина з яких припадає на перші три хвороби: це дає змогу вичерпати запаси та перевірити заміни й відмови.
+Однаковий тест виконується для обох версій. Вікна повідомлень під час перевірки підмінено, код форми залишився незмінним. Протоколи порівнюються за контрольною сумою SHA-256:
+  1  # Порівнює поведінку застосунку до та після рефакторингу.
+  2  $ErrorActionPreference = "Stop"
+  3  $project = Join-Path $PSScriptRoot "Characterization.csproj"
+  4  $hashes = foreach ($subject in "before", "after") {
+  5      $protocol = Join-Path $PSScriptRoot "protocol-$subject.txt"
+  6      dotnet run --project $project --property:Subject=$subject -- $protocol
+  7      if ($LASTEXITCODE -ne 0) { throw "Версія $subject не пройшла перевірку." }
+  8      (Get-FileHash $protocol).Hash
+  9  }
+ 10  if ($hashes[0] -ne $hashes[1]) { throw "Поведінка версій відрізняється." }
+ 11  Write-Host "Поведінка збігається: $($hashes[0])"
+
+Протоколи обох версій мають по 1 192 501 байт і збігаються повністю. У них зафіксовано 380 позначок про заміну ліків та 10 848 позначок про їх відсутність, отже перевірено всі гілки алгоритму.
+
+3.3 Метод «Приховування делегування»
+
+Опис проблеми. Клієнт отримує від одного об’єкта інший об’єкт і далі працює з ним напряму. У застосунку форма звертається до storage.Medications, знаходить потрібний елемент і змінює його властивість Quantity. Отже, форма залежить від типу колекції, способу пошуку та правил зберігання залишків. Такий ланцюжок викликів порушує закон Деметри: об’єкт має спілкуватися лише з безпосередніми сусідами.
+Код до рефакторингу (зменшення залишків в обробнику кнопки):
+  1      foreach (var med in disease.RecommendedMedications)
+  2      {
+  3          var medObj = storage.Medications.FirstOrDefault(m => m.Name == med.Key);
+  4          string status = "✅";
+  5          string substitute = null;
+  6          string usedName = med.Key;
+  7  
+  8          if (medObj == null || medObj.Quantity < med.Value)
+  9          {
+ 10              substitute = storage.FindSubstitute(med.Key);
+ 11              if (substitute != null)
+ 12              {
+ 13                  status = "🔄 (замінено на " + substitute + ")";
+ 14                  usedName = substitute;
+ 15              }
+ 16              else
+ 17                  status = "❌";
+ 18          }
+ 19  
+ 20          info += $"   - {med.Key}: {med.Value} шт. {status}\r\n";
+ 21          usageLog.Add($"{DateTime.Now}: {usedName} - {med.Value} шт. ({status})");
+ 22      }
+ 23  
+ 24      infoBox.Text = info;
+ 25      MessageBox.Show("✅ Рецепт сформовано успішно!", "Результат", MessageBoxButtons.OK, MessageBoxIcon.Information);
+ 26  
+ 27      foreach (var med in disease.RecommendedMedications)
+ 28      {
+ 29          var medObj = storage.Medications.FirstOrDefault(m => m.Name == med.Key);
+ 30          if (medObj != null && medObj.Quantity >= med.Value)
+ 31              medObj.Quantity -= med.Value;
+ 32          else
+ 33          {
+ 34              string substitute = storage.FindSubstitute(med.Key);
+ 35              if (substitute != null)
+ 36              {
+ 37                  var subObj = storage.Medications.FirstOrDefault(m => m.Name == substitute);
+ 38                  if (subObj != null && subObj.Quantity >= med.Value)
+ 39                      subObj.Quantity -= med.Value;
+ 40              }
+ 41          }
+ 42      }
+ 43  }
+
+Перший цикл обробника має таку саму проблему, його повний текст наведено в додатку В.
+Пояснення методу. Для кожної операції делегата, потрібної клієнтові, на сервері створюють простий метод [2]. Клієнт починає викликати методи сервера, після чого доступ до делегата закривають. Порядок виконання:
+1) у класі MedicationStorage створено методи HasEnough та Take;
+2) порівняння та зменшення Quantity у формі замінено викликами цих методів;
+3) після заміни проєкт зібрано та перевірено тестом;
+4) список Medications зроблено закритим полем.
+Код після рефакторингу (склад):
+  1  public bool HasEnough(Medication medication, int quantity)
+  2  {
+  3      Debug.Assert(quantity > 0, "Потрібна кількість має бути додатною");
+  4      return medication.Quantity >= quantity;
+  5  }
+  6  
+  7  public void Take(Medication medication, int quantity)
+  8  {
+  9      medication.Take(quantity);
+ 10  }
+
+Код після рефакторингу (форма):
+  1          if (storage.HasEnough(medication, quantity))
+  2              storage.Take(medication, quantity);
+  3          else
+  4          {
+  5              Medication substitute = storage.FindSubstitute(medication);
+  6              if (substitute != null && storage.HasEnough(substitute, quantity))
+  7                  storage.Take(substitute, quantity);
+  8          }
+  9      }
+ 10  }
+
+Переваги. Форма більше не знає, як склад зберігає ліки. Завдяки цьому внутрішній список замінено словником, від вибору якого код форми не залежить. Правило видачі ліків тепер записане в одному місці. Недоліком методу є поява методів-посередників: якщо їх стане забагато, застосовують зворотний метод «Вилучення посередника».
+
+3.4 Метод «Заміна значення посиланням»
+
+Опис проблеми. Кілька об’єктів зберігають копії даних, які описують одну й ту саму сутність. У застосунку хвороба зберігає ліки як рядок-ключ, список замінників також складається з рядків. Щоб дізнатися про залишок, програма щоразу шукає об’єкт за назвою, а результат пошуку може бути порожнім.
+Код до рефакторингу (модель і пошук замінника):
+  1          RecommendedMedications = new Dictionary<string, int>
+  2          {
+  3              { "Ліки " + ((i * 3) % 90 + 1), 2 },
+  4              { "Ліки " + ((i * 3 + 1) % 90 + 1), 1 },
+  5              { "Ліки " + ((i * 3 + 2) % 90 + 1), 3 }
+  6          }
+  7      });
+  8  }
+
+  1  public string FindSubstitute(string medName)
+  2  {
+  3      var med = Medications.FirstOrDefault(m => m.Name == medName);
+  4      if (med == null) return null;
+  5      foreach (var sub in med.Substitutes)
+  6      {
+  7          var subObj = Medications.FirstOrDefault(m => m.Name == sub && m.Quantity > 0);
+  8          if (subObj != null) return sub;
+  9      }
+ 10      return null;
+ 11  }
+
+Пояснення методу. Сутність, яка має змінний стан і повинна бути єдиною, подають одним об’єктом, а решта об’єктів зберігає посилання на нього [3]. Потрібна точка доступу, що видає спільний екземпляр. Порядок виконання:
+1) склад призначено власником усіх об’єктів Medication і додано метод GetMedication;
+2) створення ліків поділено на два проходи: спочатку створюються всі об’єкти, потім вони пов’язуються із замінниками;
+3) тип ключа RecommendedMedications змінено з string на Medication;
+4) CreateDiseases отримує склад як параметр, щоб використовувати його екземпляри;
+5) метод FindSubstitute приймає та повертає об’єкт замість назви.
+Код після рефакторингу:
+  1  /// <summary>Створює ліки, а потім пов'язує їх із замінниками.</summary>
+  2  public static List<Medication> CreateMedications()
+  3  {
+  4      var medications = new List<Medication>();
+  5      for (int i = 1; i <= MedicationCount; i++)
+  6      {
+  7          medications.Add(new Medication("Ліки " + i, InitialQuantity));
+  8      }
+  9      for (int i = 0; i < MedicationCount; i++)
+ 10      {
+ 11          medications[i].AddSubstitute(medications[(i + 1) % MedicationCount]);
+ 12          medications[i].AddSubstitute(medications[(i + 2) % MedicationCount]);
+ 13      }
+ 14      return medications;
+ 15  }
+
+  1  /// <summary>Шукає перший замінник, який є на складі.</summary>
+  2  public Medication FindSubstitute(Medication medication)
+  3  {
+  4      return medication.Substitutes.FirstOrDefault(m => m.Quantity > 0);
+  5  }
+
+Переваги. Зникли п’ять операцій пошуку за назвою та перевірки на null після них. Зміну залишку одразу бачать усі хвороби й замінники, бо вони посилаються на той самий об’єкт. Помилку в назві програма виявляє під час створення довідника, а не під час виписування рецепта. Обмеження методу: спільні змінні об’єкти потребують обережності в багатопотокових програмах.
+
+3.5 Метод «Введення твердження»
+
+Опис проблеми. Код працює правильно лише за певних припущень, але вони відомі тільки авторові. У застосунку ніде не сказано, що кількість має бути додатною, залишок — невід’ємним, а назва ліків — відомою довіднику. За від’ємної кількості оператор Quantity -= med.Value непомітно збільшив би залишок.
+Код до рефакторингу:
+  1  public class Medication
+  2  {
+  3      public string Name { get; set; }
+  4      public int Quantity { get; set; }
+  5      public List<string> Substitutes { get; set; }
+  6  }
+
+Пояснення методу. Припущення записують твердженням — умовою, яка завжди істинна у правильній програмі [6]. У .NET для цього призначено метод Debug.Assert [4]. Його виклики вилучаються з готової збірки, тому твердження не замінює перевірку даних користувача: воно виявляє помилки програміста.
+Код після рефакторингу:
+  1  public Medication(string name, int quantity)
+  2  {
+  3      Debug.Assert(!string.IsNullOrWhiteSpace(name), "Назва ліків не може бути порожньою");
+  4      Debug.Assert(quantity >= 0, "Залишок ліків не може бути від'ємним");
+  5      Name = name;
+  6      Quantity = quantity;
+  7  }
+
+  1  /// <summary>Зменшує залишок; достатню кількість перевіряє викликач.</summary>
+  2  public void Take(int quantity)
+  3  {
+  4      Debug.Assert(quantity > 0, "Кількість для видачі має бути додатною");
+  5      Debug.Assert(quantity <= Quantity, "Не можна видати більше, ніж є на складі");
+  6      Quantity -= quantity;
+  7  }
+
+  1  /// <summary>Повертає спільний екземпляр ліків за назвою.</summary>
+  2  public Medication GetMedication(string name)
+  3  {
+  4      bool isKnown = medications.TryGetValue(name, out Medication medication);
+  5      Debug.Assert(isKnown, $"Ліки «{name}» відсутні в довіднику");
+  6      return medication;
+  7  }
+
+Переваги. Твердження є документацією, яку перевіряє сама програма. Помилка виявляється в місці виникнення, а не через кілька викликів. Під час характеризаційного тесту, виконаного у збірці для налагодження, жодне твердження не порушено. Отже, записані припущення справді виконуються.
+
+3.6 Зміни архітектури та виявлений дефект
+
+Зв’язки класів після рефакторингу показано на рисунку 3.2. Форма залежить лише від складу та моделі, склад є єдиним власником ліків, а хвороби посилаються на його об’єкти.
+Рисунок 3.2 — Класи застосунку після рефакторингу
+
+Порівняння двох версій за структурними ознаками наведено в таблиці 3.1.
+Таблиця 3.1 — Порівняння версій застосунку
+Ознака | До | Після
+Операції пошуку ліків за назвою під час оформлення рецепта | 5 | 0
+Місця поза моделлю, де змінюється залишок | 2 | 0
+Відкритий список ліків складу | є | немає
+Твердження, що фіксують припущення | 0 | 8
+Файли, у яких розміщено класи моделі | 1 | 5
+
+Твердження й посилання зробили помітним дефект, який існував у початковій версії: метод FindSubstitute вибирає замінник, у якого залишок більший за нуль, але не перевіряє, чи вистачить потрібної кількості. Тоді в рецепті зазначено заміну, хоча ліки зі складу не списуються. Рефакторинг не має змінювати поведінку, тому дефект навмисно збережено в обох версіях. Його слід виправити окремою зміною: передати потрібну кількість до методу FindSubstitute.
+
+3.7 Інструменти автоматизованого рефакторингу
+
+Частину змін можна виконати засобами Visual Studio [5]:
+- перейменування символів у всьому рішенні (Rename);
+- виділення методу з фрагмента коду (Extract Method);
+- інкапсуляція поля властивістю (Encapsulate Field);
+- перенесення типу до окремого файлу (Move type to file).
+Останню команду зручно використати для поділу файлу Class1.cs, де містилися п’ять класів. Три обрані методи повністю автоматизувати неможливо, бо вони потребують рішення про те, хто є власником даних і які припущення істинні. Тому після кожного кроку важливо збирати проєкт і запускати тест.
+Повний код обох версій наведено в додатку В, слайди презентації — у додатку Б, відомості про відеозапис — у додатку А.
+
+4 ВИСНОВКИ
+
+У роботі на власному застосунку «Довідник лікаря» застосовано три методи рефакторингу: «Приховування делегування», «Заміна значення посиланням» і «Введення твердження».
+Методи доповнюють один одного. Приховування делегування закрило внутрішню будову складу, завдяки чому форма не залежить від вибору внутрішньої колекції. Твердження зафіксували припущення, на яких ґрунтується новий код.
+Незмінність поведінки доведено порівнянням протоколів 2000 рецептів: вони збігаються побайтно. Водночас рефакторинг допоміг виявити давній дефект у доборі замінника. Отже, поліпшення структури варто виконувати малими кроками, під захистом тестів і окремо від виправлення помилок.
+
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+
+1) Fowler M. Refactoring : Improving the Design of Existing Code / with contributions by K. Beck et al. Reading : Addison-Wesley, 1999. 431 p.
+2) Fowler M. Hide Delegate. Refactoring.com. URL: https://refactoring.com/catalog/hideDelegate.html (дата звернення: 25.12.2026).
+3) Fowler M. Change Value to Reference. Refactoring.com. URL: https://refactoring.com/catalog/changeValueToReference.html (дата звернення: 25.12.2026).
+4) Debug.Assert method. Microsoft Learn. URL: https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.debug.assert (дата звернення: 25.12.2026).
+5) Refactor code in Visual Studio. Microsoft Learn. URL: https://learn.microsoft.com/en-us/visualstudio/ide/refactoring-in-visual-studio (дата звернення: 25.12.2026).
+6) Fowler M. Introduce Assertion. Refactoring.com. URL: https://refactoring.com/catalog/introduceAssertion.html (дата звернення: 25.12.2026).
+
+ДОДАТОК А
+Відеозапис доповіді
+
+Посилання на відеозапис доповіді: [додати посилання на YouTube після завантаження відео]
+Хронологічний опис відеозапису:
+00:00 — Вступ: тема та мета роботи
+00:35 — Застосунок «Довідник лікаря» та його недоліки
+01:30 — Перевірка незмінності поведінки
+02:20 — Метод «Приховування делегування»
+03:50 — Метод «Заміна значення посиланням»
+05:20 — Метод «Введення твердження»
+06:30 — Зміни архітектури та виявлений дефект
+07:20 — Запуск порівняльного тесту
+08:00 — Висновки
+
+ДОДАТОК Б
+Слайди презентації
+
+Рисунок Б.1 — Слайд 1. Титульний слайд
+  Харківський національний університет радіоелектроніки
+  Практичне завдання № 2. Аналіз та рефакторинґ коду
+  Методи рефакторингу: «Приховування делегування», «Заміна значення посиланням», «Введення твердження»
+  Доповідач: ст. гр. ПЗПІ-24-5 Шевченко Денис Біролович
+  Перевірив: ст. викладач катедри ПІ Сокорчук Ігор Петрович
+  Харків 2026
+
+Рисунок Б.2 — Слайд 2. Застосунок для рефакторингу
+  Власний навчальний проєкт «Довідник лікаря» мовою C#
+  Графічний інтерфейс Windows Forms
+  30 хвороб, 90 назв ліків, залишки та замінники
+  Програма формує рецепт і зменшує залишки на складі
+  Обробник кнопки сам шукає ліки та змінює їх кількість
+  Ліки пов'язані з хворобами лише текстовими назвами
+  Припущення про кількість ніде не записані
+
+Рисунок Б.3 — Слайд 3. Класи до рефакторингу
+  Форма напряму читає та змінює залишки ліків
+
+Рисунок Б.4 — Слайд 4. Як перевірено незмінність поведінки
+  Рефакторинг не змінює видимої поведінки програми
+  Характеризаційний тест формує 2000 рецептів
+  Протокол містить текст рецептів і залишки 90 ліків
+  Той самий тест виконується для обох версій
+  Зафіксовано 380 позначок про заміну ліків
+  Протоколи порівнюються за контрольною сумою SHA-256
+  Результат: обидва протоколи збігаються побайтно
+
+Рисунок Б.5 — Слайд 5. Приховування делегування: суть
+  Проблема: форма знає внутрішню будову складу
+  Рішення: склад надає прості методи, а список стає закритим
+  Форма спілкується лише з безпосереднім сусідом — складом
+
+Рисунок Б.6 — Слайд 6. Приховування делегування: переваги
+  Правило видачі ліків записане в одному місці
+  Список ліків більше не доступний ззовні
+  Заміна списку словником не зачепила форму
+  Кількість місць поза моделлю, де змінюється залишок: 2 → 0
+  Недолік: з'являються методи-посередники
+  Зворотний метод — «Вилучення посередника»
+
+Рисунок Б.7 — Слайд 7. Заміна значення посиланням: суть
+  Проблема: текстовий ключ щоразу перетворюють на об'єкт
+  Рішення: одна сутність — один об'єкт, решта посилається на нього
+  Єдиний власник об'єктів — склад із методом GetMedication
+
+Рисунок Б.8 — Слайд 8. Заміна значення посиланням: створення
+  Замінник може бути ще не створений, тому потрібні два проходи
+  Операцій пошуку за назвою в рецепті: було 5, стало 0
+  Помилка в назві виявляється під час створення довідника
+
+Рисунок Б.9 — Слайд 9. Введення твердження
+  Проблема: припущення відомі лише автору коду
+  Рішення: умова, завжди істинна у правильній програмі
+  Твердження виявляє помилку програміста, а не користувача
+
+Рисунок Б.10 — Слайд 10. Класи після рефакторингу
+  Склад — єдиний власник ліків, решта класів зберігає посилання
+
+Рисунок Б.11 — Слайд 11. Висновки
+  Три методи доповнюють один одного
+  Поведінка не змінилася: 2000 рецептів збігаються
+  Додано 8 тверджень, усунено 5 операцій пошуку
+  Виявлено давній дефект: замінника може не вистачити
+  Дефект виправляють окремо від рефакторингу
+  Visual Studio автоматизує перейменування та перенесення типів
+  Малі кроки й тест після кожного — запорука безпеки
+
+Рисунок Б.12 — Слайд 12. Використані джерела
+  1. Fowler M. Refactoring: Improving the Design of Existing Code. 1999
+  2. Fowler M. Hide Delegate. Refactoring.com
+  3. Fowler M. Change Value to Reference. Refactoring.com
+  4. Debug.Assert method. Microsoft Learn
+  5. Refactor code in Visual Studio. Microsoft Learn
+  6. Fowler M. Introduce Assertion. Refactoring.com
+
+
+ДОДАТОК В
+Програмний код
+
+Посилання на код у репозиторії GitHub: https://github.com/NureShevchenkoDenys/ark-pzpi-24-5-shevchenko-denys/tree/main/Pract2
+
+В.1 Перевірка поведінки
+
+Файл tests/Program.cs:
+  1  using System;
+  2  using System.Collections;
+  3  using System.Collections.Generic;
+  4  using System.IO;
+  5  using System.Linq;
+  6  using System.Reflection;
+  7  using System.Text;
+  8  using System.Text.RegularExpressions;
+  9  using System.Windows.Forms;
+ 10  
+ 11  namespace DoctorGuideApp
+ 12  {
+ 13      /// <summary>
+ 14      /// Характеризаційний тест: записує видиму поведінку форми у протокол.
+ 15      /// Протоколи версій до та після рефакторингу мають збігатися.
+ 16      /// </summary>
+ 17      internal static class Program
+ 18      {
+ 19          private const int PrescriptionCount = 2000;
+ 20          private const int RandomSeed = 2026;
+ 21          private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+ 22  
+ 23          [STAThread]
+ 24          private static void Main(string[] arguments)
+ 25          {
+ 26              var protocol = new StringBuilder();
+ 27              using (var form = new Form1())
+ 28              {
+ 29                  RecordPrescriptions(form, protocol);
+ 30              }
+ 31              File.WriteAllText(arguments[0], protocol.ToString());
+ 32          }
+ 33  
+ 34          private static void RecordPrescriptions(Form1 form, StringBuilder protocol)
+ 35          {
+ 36              var random = new Random(RandomSeed);
+ 37              var combo = Read<ComboBox>(form, "diseaseCombo");
+ 38              for (int i = 0; i < PrescriptionCount; i++)
+ 39              {
+ 40                  // Половина рецептів припадає на перші хвороби, щоб вичерпати їх ліки.
+ 41                  int limit = i % 2 == 0 ? 3 : combo.Items.Count;
+ 42                  combo.SelectedIndex = random.Next(limit);
+ 43                  Invoke(form, "PrescribeButton_Click");
+ 44                  protocol.AppendLine(Read<RichTextBox>(form, "infoBox").Text);
+ 45                  protocol.AppendLine(string.Join(" ", ReadStock(form)));
+ 46              }
+ 47              Invoke(form, "ReportButton_Click");
+ 48              // Дата й час у журналі різні для кожного запуску.
+ 49              protocol.AppendLine(Regex.Replace(MessageBox.LastText, @"(?m)^.*?: ", ""));
+ 50          }
+ 51  
+ 52          private static IEnumerable<int> ReadStock(Form1 form)
+ 53          {
+ 54              object storage = Read<object>(form, "storage");
+ 55              object items = storage.GetType().GetFields(Private).Single().GetValue(storage);
+ 56              var medications = items is IDictionary dictionary ? dictionary.Values : (IEnumerable)items;
+ 57              return medications.Cast<Medication>().Select(m => m.Quantity);
+ 58          }
+ 59  
+ 60          private static T Read<T>(Form1 form, string field)
+ 61          {
+ 62              return (T)typeof(Form1).GetField(field, Private).GetValue(form);
+ 63          }
+ 64  
+ 65          private static void Invoke(Form1 form, string method)
+ 66          {
+ 67              typeof(Form1).GetMethod(method, Private).Invoke(form, new object[] { form, EventArgs.Empty });
+ 68          }
+ 69      }
+ 70  }
+
+
+В.2 Код до рефакторингу
+
+Файл before/Class1.cs:
+  1  using System;
+  2  using System.Collections.Generic;
+  3  using System.Linq;
+  4  
+  5  namespace DoctorGuideApp
+  6  {
+  7      public class Disease
+  8      {
+  9          public string Name { get; set; }
+ 10          public List<string> Symptoms { get; set; }
+ 11          public List<string> Procedures { get; set; }
+ 12          public Dictionary<string, int> RecommendedMedications { get; set; }
+ 13      }
+ 14  
+ 15      public class Medication
+ 16      {
+ 17          public string Name { get; set; }
+ 18          public int Quantity { get; set; }
+ 19          public List<string> Substitutes { get; set; }
+ 20      }
+ 21  
+ 22      public class MedicationStorage
+ 23      {
+ 24          public List<Medication> Medications { get; set; }
+ 25  
+ 26          public MedicationStorage()
+ 27          {
+ 28              Medications = MedicationFactory.CreateMedications();
+ 29          }
+ 30  
+ 31          public string FindSubstitute(string medName)
+ 32          {
+ 33              var med = Medications.FirstOrDefault(m => m.Name == medName);
+ 34              if (med == null) return null;
+ 35              foreach (var sub in med.Substitutes)
+ 36              {
+ 37                  var subObj = Medications.FirstOrDefault(m => m.Name == sub && m.Quantity > 0);
+ 38                  if (subObj != null) return sub;
+ 39              }
+ 40              return null;
+ 41          }
+ 42      }
+ 43  
+ 44      public static class DiseaseFactory
+ 45      {
+ 46          public static List<Disease> CreateDiseases()
+ 47          {
+ 48              var diseases = new List<Disease>();
+ 49              for (int i = 0; i < 30; i++)
+ 50              {
+ 51                  diseases.Add(new Disease
+ 52                  {
+ 53                      Name = "Хвороба " + (i + 1),
+ 54                      Symptoms = new List<string> { "Симптом A" + i, "Симптом B" + i, "Симптом C" + i },
+ 55                      Procedures = new List<string> { "Процедура A" + i, "Процедура B" + i, "Процедура C" + i },
+ 56                      RecommendedMedications = new Dictionary<string, int>
+ 57                      {
+ 58                          { "Ліки " + ((i * 3) % 90 + 1), 2 },
+ 59                          { "Ліки " + ((i * 3 + 1) % 90 + 1), 1 },
+ 60                          { "Ліки " + ((i * 3 + 2) % 90 + 1), 3 }
+ 61                      }
+ 62                  });
+ 63              }
+ 64              return diseases;
+ 65          }
+ 66      }
+ 67  
+ 68      public static class MedicationFactory
+ 69      {
+ 70          public static List<Medication> CreateMedications()
+ 71          {
+ 72              var meds = new List<Medication>();
+ 73              for (int i = 1; i <= 90; i++)
+ 74              {
+ 75                  meds.Add(new Medication
+ 76                  {
+ 77                      Name = "Ліки " + i,
+ 78                      Quantity = 10,
+ 79                      Substitutes = new List<string>
+ 80                      {
+ 81                          "Ліки " + ((i % 90) + 1),
+ 82                          "Ліки " + (((i + 1) % 90) + 1)
+ 83                      }
+ 84                  });
+ 85              }
+ 86              return meds;
+ 87          }
+ 88      }
+ 89  }
+
+Обробники файлу Form1.cs:
+  1  private void PrescribeButton_Click(object sender, EventArgs e)
+  2  {
+  3      var disease = diseases[diseaseCombo.SelectedIndex];
+  4      string info = $"🔹 Назва: {disease.Name}\r\n";
+  5      info += $"🔸 Симптоми: {string.Join(", ", disease.Symptoms)}\r\n";
+  6      info += $"🔸 Процедури: {string.Join(", ", disease.Procedures)}\r\n";
+  7      info += $"💊 Ліки:\r\n";
+  8  
+  9      foreach (var med in disease.RecommendedMedications)
+ 10      {
+ 11          var medObj = storage.Medications.FirstOrDefault(m => m.Name == med.Key);
+ 12          string status = "✅";
+ 13          string substitute = null;
+ 14          string usedName = med.Key;
+ 15  
+ 16          if (medObj == null || medObj.Quantity < med.Value)
+ 17          {
+ 18              substitute = storage.FindSubstitute(med.Key);
+ 19              if (substitute != null)
+ 20              {
+ 21                  status = "🔄 (замінено на " + substitute + ")";
+ 22                  usedName = substitute;
+ 23              }
+ 24              else
+ 25                  status = "❌";
+ 26          }
+ 27  
+ 28          info += $"   - {med.Key}: {med.Value} шт. {status}\r\n";
+ 29          usageLog.Add($"{DateTime.Now}: {usedName} - {med.Value} шт. ({status})");
+ 30      }
+ 31  
+ 32      infoBox.Text = info;
+ 33      MessageBox.Show("✅ Рецепт сформовано успішно!", "Результат", MessageBoxButtons.OK, MessageBoxIcon.Information);
+ 34  
+ 35      foreach (var med in disease.RecommendedMedications)
+ 36      {
+ 37          var medObj = storage.Medications.FirstOrDefault(m => m.Name == med.Key);
+ 38          if (medObj != null && medObj.Quantity >= med.Value)
+ 39              medObj.Quantity -= med.Value;
+ 40          else
+ 41          {
+ 42              string substitute = storage.FindSubstitute(med.Key);
+ 43              if (substitute != null)
+ 44              {
+ 45                  var subObj = storage.Medications.FirstOrDefault(m => m.Name == substitute);
+ 46                  if (subObj != null && subObj.Quantity >= med.Value)
+ 47                      subObj.Quantity -= med.Value;
+ 48              }
+ 49          }
+ 50      }
+ 51  }
+
+
+В.3 Код після рефакторингу
+
+Файл after/Medication.cs:
+  1  using System.Collections.Generic;
+  2  using System.Diagnostics;
+  3  
+  4  namespace DoctorGuideApp
+  5  {
+  6      /// <summary>Лікарський засіб, єдиний екземпляр якого належить складу.</summary>
+  7      public class Medication
+  8      {
+  9          private readonly List<Medication> substitutes = new List<Medication>();
+ 10  
+ 11          public Medication(string name, int quantity)
+ 12          {
+ 13              Debug.Assert(!string.IsNullOrWhiteSpace(name), "Назва ліків не може бути порожньою");
+ 14              Debug.Assert(quantity >= 0, "Залишок ліків не може бути від'ємним");
+ 15              Name = name;
+ 16              Quantity = quantity;
+ 17          }
+ 18  
+ 19          public string Name { get; }
+ 20  
+ 21          public int Quantity { get; private set; }
+ 22  
+ 23          public IReadOnlyList<Medication> Substitutes => substitutes;
+ 24  
+ 25          public void AddSubstitute(Medication substitute)
+ 26          {
+ 27              Debug.Assert(substitute != null, "Замінник має існувати на складі");
+ 28              Debug.Assert(substitute != this, "Ліки не можуть замінювати самі себе");
+ 29              substitutes.Add(substitute);
+ 30          }
+ 31  
+ 32          /// <summary>Зменшує залишок; достатню кількість перевіряє викликач.</summary>
+ 33          public void Take(int quantity)
+ 34          {
+ 35              Debug.Assert(quantity > 0, "Кількість для видачі має бути додатною");
+ 36              Debug.Assert(quantity <= Quantity, "Не можна видати більше, ніж є на складі");
+ 37              Quantity -= quantity;
+ 38          }
+ 39      }
+ 40  }
+
+Файл after/MedicationStorage.cs:
+  1  using System.Collections.Generic;
+  2  using System.Diagnostics;
+  3  using System.Linq;
+  4  
+  5  namespace DoctorGuideApp
+  6  {
+  7      /// <summary>Склад: єдина точка доступу до ліків та їх залишків.</summary>
+  8      public class MedicationStorage
+  9      {
+ 10          private readonly Dictionary<string, Medication> medications;
+ 11  
+ 12          public MedicationStorage()
+ 13          {
+ 14              medications = MedicationFactory.CreateMedications().ToDictionary(m => m.Name);
+ 15          }
+ 16  
+ 17          /// <summary>Повертає спільний екземпляр ліків за назвою.</summary>
+ 18          public Medication GetMedication(string name)
+ 19          {
+ 20              bool isKnown = medications.TryGetValue(name, out Medication medication);
+ 21              Debug.Assert(isKnown, $"Ліки «{name}» відсутні в довіднику");
+ 22              return medication;
+ 23          }
+ 24  
+ 25          public bool HasEnough(Medication medication, int quantity)
+ 26          {
+ 27              Debug.Assert(quantity > 0, "Потрібна кількість має бути додатною");
+ 28              return medication.Quantity >= quantity;
+ 29          }
+ 30  
+ 31          public void Take(Medication medication, int quantity)
+ 32          {
+ 33              medication.Take(quantity);
+ 34          }
+ 35  
+ 36          /// <summary>Шукає перший замінник, який є на складі.</summary>
+ 37          public Medication FindSubstitute(Medication medication)
+ 38          {
+ 39              return medication.Substitutes.FirstOrDefault(m => m.Quantity > 0);
+ 40          }
+ 41      }
+ 42  }
+
+Файл after/MedicationFactory.cs:
+  1  using System.Collections.Generic;
+  2  
+  3  namespace DoctorGuideApp
+  4  {
+  5      public static class MedicationFactory
+  6      {
+  7          private const int MedicationCount = 90;
+  8          private const int InitialQuantity = 10;
+  9  
+ 10          /// <summary>Створює ліки, а потім пов'язує їх із замінниками.</summary>
+ 11          public static List<Medication> CreateMedications()
+ 12          {
+ 13              var medications = new List<Medication>();
+ 14              for (int i = 1; i <= MedicationCount; i++)
+ 15              {
+ 16                  medications.Add(new Medication("Ліки " + i, InitialQuantity));
+ 17              }
+ 18              for (int i = 0; i < MedicationCount; i++)
+ 19              {
+ 20                  medications[i].AddSubstitute(medications[(i + 1) % MedicationCount]);
+ 21                  medications[i].AddSubstitute(medications[(i + 2) % MedicationCount]);
+ 22              }
+ 23              return medications;
+ 24          }
+ 25      }
+ 26  }
+
+Файл after/Disease.cs:
+  1  using System.Collections.Generic;
+  2  
+  3  namespace DoctorGuideApp
+  4  {
+  5      public class Disease
+  6      {
+  7          public string Name { get; set; }
+  8          public List<string> Symptoms { get; set; }
+  9          public List<string> Procedures { get; set; }
+ 10  
+ 11          /// <summary>Призначені ліки та їх кількість у штуках.</summary>
+ 12          public Dictionary<Medication, int> RecommendedMedications { get; set; }
+ 13      }
+ 14  }
+
+Файл after/DiseaseFactory.cs:
+  1  using System.Collections.Generic;
+  2  
+  3  namespace DoctorGuideApp
+  4  {
+  5      public static class DiseaseFactory
+  6      {
+  7          private const int DiseaseCount = 30;
+  8  
+  9          /// <summary>Створює довідник хвороб із посиланнями на ліки складу.</summary>
+ 10          public static List<Disease> CreateDiseases(MedicationStorage storage)
+ 11          {
+ 12              var diseases = new List<Disease>();
+ 13              for (int i = 0; i < DiseaseCount; i++)
+ 14              {
+ 15                  diseases.Add(new Disease
+ 16                  {
+ 17                      Name = "Хвороба " + (i + 1),
+ 18                      Symptoms = new List<string> { "Симптом A" + i, "Симптом B" + i, "Симптом C" + i },
+ 19                      Procedures = new List<string> { "Процедура A" + i, "Процедура B" + i, "Процедура C" + i },
+ 20                      RecommendedMedications = new Dictionary<Medication, int>
+ 21                      {
+ 22                          { storage.GetMedication("Ліки " + (i * 3 + 1)), 2 },
+ 23                          { storage.GetMedication("Ліки " + (i * 3 + 2)), 1 },
+ 24                          { storage.GetMedication("Ліки " + (i * 3 + 3)), 3 }
+ 25                      }
+ 26                  });
+ 27              }
+ 28              return diseases;
+ 29          }
+ 30      }
+ 31  }
+
+Обробники файлу Form1.cs:
+  1  private void PrescribeButton_Click(object sender, EventArgs e)
+  2  {
+  3      var disease = diseases[diseaseCombo.SelectedIndex];
+  4      string info = $"🔹 Назва: {disease.Name}\r\n";
+  5      info += $"🔸 Симптоми: {string.Join(", ", disease.Symptoms)}\r\n";
+  6      info += $"🔸 Процедури: {string.Join(", ", disease.Procedures)}\r\n";
+  7      info += $"💊 Ліки:\r\n";
+  8  
+  9      foreach (var (medication, quantity) in disease.RecommendedMedications)
+ 10      {
+ 11          string status = "✅";
+ 12          string usedName = medication.Name;
+ 13  
+ 14          if (!storage.HasEnough(medication, quantity))
+ 15          {
+ 16              Medication substitute = storage.FindSubstitute(medication);
+ 17              if (substitute != null)
+ 18              {
+ 19                  status = "🔄 (замінено на " + substitute.Name + ")";
+ 20                  usedName = substitute.Name;
+ 21              }
+ 22              else
+ 23                  status = "❌";
+ 24          }
+ 25  
+ 26          info += $"   - {medication.Name}: {quantity} шт. {status}\r\n";
+ 27          usageLog.Add($"{DateTime.Now}: {usedName} - {quantity} шт. ({status})");
+ 28      }
+ 29  
+ 30      infoBox.Text = info;
+ 31      MessageBox.Show("✅ Рецепт сформовано успішно!", "Результат", MessageBoxButtons.OK, MessageBoxIcon.Information);
+ 32  
+ 33      foreach (var (medication, quantity) in disease.RecommendedMedications)
+ 34      {
+ 35          if (storage.HasEnough(medication, quantity))
+ 36              storage.Take(medication, quantity);
+ 37          else
+ 38          {
+ 39              Medication substitute = storage.FindSubstitute(medication);
+ 40              if (substitute != null && storage.HasEnough(substitute, quantity))
+ 41                  storage.Take(substitute, quantity);
+ 42          }
+ 43      }
+ 44  }
+

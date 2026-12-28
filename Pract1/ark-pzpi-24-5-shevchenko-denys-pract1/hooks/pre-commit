@@ -1,0 +1,4 @@
+#!/bin/sh
+# Не дозволяє зберегти зміни, якщо проєкт не збирається або тести не пройдено.
+dotnet build --warnaserror || exit 1
+dotnet run --no-build -- test || exit 1

@@ -1,0 +1,11 @@
+bin/
+obj/
+build/
+instance/
+__pycache__/
+.vs/
+.pio/
+protocol-*.txt
+*.db
+*.key
+*.crt

@@ -1,0 +1,950 @@
+Міністерство освіти і науки України
+Харківський національний університет радіоелектроніки
+
+Факультет комп’ютерних наук
+Катедра програмної інженерії
+
+
+
+ЗВІТ
+до практичного завдання № 1
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Основні рекомендації написання коду для мови програмування Visual Basic (.NET)»
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-5
+Шевченко Денис Біролович
+
+Перевірив
+ст. викладач катедри ПІ
+Сокорчук Ігор Петрович
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Історію змін документа наведено в таблиці 1.1.
+Таблиця 1.1 — Історія змін звіту
+№ | Дата | Версія звіту | Опис змін
+1 | 25.12.2026 | 0.1 | Створено структуру звіту, сформульовано завдання
+2 | 25.12.2026 | 0.9 | Описано рекомендації, додано приклади коду та результати їх перевірки
+3 | 25.12.2026 | 1.0 | Додано слайди презентації, хронологію відеозапису та програмний код
+
+
+2 ЗАВДАННЯ
+
+Мета роботи — ознайомитися з основними рекомендаціями щодо написання програмного коду мовою Visual Basic (.NET), навчитися обґрунтовувати ці рекомендації та показувати їх користь на прикладах.
+Для досягнення мети потрібно виконати такі завдання:
+- обрати мову програмування, яку не обрали інші студенти групи;
+- дослідити офіційні та загальновизнані рекомендації щодо оформлення коду цією мовою;
+- для кожної рекомендації навести опис, невдалий і вдалий приклади, пояснити її важливість, наслідки порушення та вплив на супровід програми;
+- перевірити приклади компілятором і тестами;
+- підготувати презентацію, відеозапис доповіді та звіт.
+Обрана тема: «Основні рекомендації написання коду для мови програмування Visual Basic (.NET)».
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+
+3.1 Обрана мова та спосіб перевірки прикладів
+
+Visual Basic (.NET) — об’єктно-орієнтована мова зі статичною типізацією, програми якої виконує середовище .NET. Мова успадкувала від попередніх версій Visual Basic кілька режимів сумісності: неявне оголошення змінних, неявне перетворення типів, оператор On Error Resume Next. Саме вони є джерелом помилок, яких немає в інших мовах платформи .NET, тому рекомендації для Visual Basic мають власні особливості.
+Усі приклади звіту зібрано в один проєкт CodingGuidelines. Невдалі варіанти містяться в каталозі Before, вдалі — у каталозі After, тести — у каталозі Tests. Предметною областю обрано розрахунок вартості замовлення в крамниці. Проєкт побудовано засобами .NET SDK 10 з параметром, який перетворює попередження аналізатора на помилки. Результат: нуль попереджень, усі шість тестів пройдено.
+
+3.2 Структура проєкту
+
+Опис. Один файл містить один тип або тісно пов’язану групу типів, а назва файлу збігається з назвою типу. Простори імен відповідають каталогам. Дані, правила розрахунку, доступ до файлів і тести розміщують окремо. Параметри суворої перевірки типів задають для всього проєкту, а не для окремих файлів.
+Невдалий підхід — один модуль, у якому поєднано введення даних, розрахунки та читання файлів. Вдалий підхід — файл проєкту, що однаково налаштовує всі файли:
+  1  <Project Sdk="Microsoft.NET.Sdk">
+  2  
+  3    <PropertyGroup>
+  4      <OutputType>Exe</OutputType>
+  5      <TargetFramework>net10.0</TargetFramework>
+  6      <RootNamespace>CodingGuidelines</RootNamespace>
+  7      <OptionStrict>On</OptionStrict>
+  8      <OptionExplicit>On</OptionExplicit>
+  9      <OptionInfer>On</OptionInfer>
+ 10      <AnalysisLevel>latest-recommended</AnalysisLevel>
+ 11      <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+ 12    </PropertyGroup>
+ 13  
+ 14  </Project>
+
+Чому це важливо. Передбачувана структура дає змогу знайти потрібний тип без повнотекстового пошуку. Параметри OptionStrict та OptionExplicit у файлі проєкту неможливо забути в новому файлі.
+Наслідки порушення. Модуль без чіткого призначення поступово накопичує сторонні обов’язки, а його зміни впливають на непов’язані частини програми.
+Вплив на супровід. Зменшується кількість конфліктів під час спільної роботи, бо розробники рідше змінюють той самий файл.
+
+3.3 Форматування коду
+
+Опис. Згідно з домовленостями Microsoft [1], відступ становить чотири пробіли, в одному рядку записують один оператор, методи розділяють порожнім рядком. Довгі вирази переносять після оператора або коми; символ підкреслення для цього здебільшого не потрібен.
+Невдалий приклад:
+  1  Imports CodingGuidelines.After
+  2  Namespace Before
+  3  Public Module BadFormatting
+  4  Public Function Total(ByVal lines As List(Of OrderLine)) As Decimal
+  5  Dim s As Decimal=0 : For Each l In lines : If l.Quantity>0 Then
+  6  s=s+l.Price*l.Quantity
+  7        End If : Next
+  8    Return s
+  9  End Function
+ 10  End Module
+ 11  End Namespace
+
+Вдалий приклад:
+  1  Public Function CalculateLinesTotal(lines As IEnumerable(Of OrderLine)) As Decimal
+  2      Return lines.Sum(Function(line) line.Amount)
+  3  End Function
+
+Чому це важливо. У невдалому прикладі двокрапки поєднують оголошення, цикл та умову, тому межі вкладених блоків визначити складно.
+Наслідки порушення. Помилково розміщений оператор легко прийняти за частину умови, а порівняння версій файлу показує зайві відмінності.
+Вплив на супровід. Однакове форматування, яке забезпечує файл .editorconfig, позбавляє команду суперечок щодо стилю та скорочує час перевірки змін.
+
+3.4 Іменування
+
+Опис. Назви типів, методів і властивостей пишуть з великої літери кожного слова, назви параметрів і локальних змінних — з малої [2]. Методи називають дієсловами, типи — іменниками, логічні значення — твердженнями на зразок IsWholesale. Скорочення та позначення типу в назві не використовують.
+Невдалий приклад:
+  1  Imports CodingGuidelines.After
+  2  
+  3  Namespace Before
+  4  
+  5      Public Module m1
+  6  
+  7          Public Function calc(l As List(Of OrderLine), f As Boolean) As Decimal
+  8              Dim x As Decimal = 0
+  9              For Each i In l
+ 10                  x += i.Price * i.Quantity
+ 11              Next
+ 12              If f Then x = x * 0.9D
+ 13              Return x
+ 14          End Function
+ 15  
+ 16      End Module
+ 17  
+ 18  End Namespace
+
+Вдалий приклад:
+  1  Namespace After
+  2  
+  3      ''' <summary>Рядок замовлення з ціною та кількістю товару.</summary>
+  4      Public Class OrderLine
+  5  
+  6          Public Sub New(price As Decimal, quantity As Integer)
+  7              ArgumentOutOfRangeException.ThrowIfNegative(price)
+  8              ArgumentOutOfRangeException.ThrowIfNegativeOrZero(quantity)
+  9              Me.Price = price
+ 10              Me.Quantity = quantity
+ 11          End Sub
+ 12  
+ 13          Public ReadOnly Property Price As Decimal
+ 14  
+ 15          Public ReadOnly Property Quantity As Integer
+ 16  
+ 17          Public ReadOnly Property Amount As Decimal
+ 18              Get
+ 19                  Return Price * Quantity
+ 20              End Get
+ 21          End Property
+ 22  
+ 23      End Class
+ 24  
+ 25  End Namespace
+
+Чому це важливо. Назви calc, l, f та x не пояснюють, що саме обчислюється і що означає логічний параметр. У вдалому прикладі властивість Amount прямо повідомляє про своє призначення.
+Наслідки порушення. Виклик calc(items, True) неможливо зрозуміти без перегляду реалізації, а літеру l легко сплутати з одиницею.
+Вплив на супровід. Змістовні назви зменшують потребу в коментарях і роблять перейменування засобами середовища розробки безпечним.
+
+3.5 Магічні числа та переліки
+
+Опис. Число, зміст якого не зрозумілий з контексту, замінюють іменованою константою [8]. Набір пов’язаних станів описують переліком Enum. Очевидні значення, наприклад нуль як початок суми, виносити в константи не потрібно.
+Невдалий приклад:
+  1  Namespace Before
+  2  
+  3      Public Module MagicNumbers
+  4  
+  5          Public Function Discount(category As Integer, amount As Decimal) As Decimal
+  6              If category = 2 And amount > 5000 Then
+  7                  Return amount * 0.05D
+  8              ElseIf category = 3 Then
+  9                  Return amount * 0.1D
+ 10              End If
+ 11              Return 0
+ 12          End Function
+ 13  
+ 14      End Module
+ 15  
+ 16  End Namespace
+
+Вдалий приклад:
+  1  Public Function CalculateDiscount(category As CustomerCategory, amount As Decimal) As Decimal
+  2      Select Case category
+  3          Case CustomerCategory.Wholesale
+  4              Return amount * WholesaleDiscountRate
+  5          Case CustomerCategory.Regular
+  6              Return If(amount > RegularDiscountThreshold, amount * RegularDiscountRate, 0D)
+  7          Case Else
+  8              Return 0D
+  9      End Select
+ 10  End Function
+
+Чому це важливо. Константа RegularDiscountThreshold та значення CustomerCategory.Regular передають правило предметної області, а числа 2, 3 та 5000 — ні.
+Наслідки порушення. Для зміни порогу знижки доведеться переглянути всі однакові числа та з’ясувати, які з них стосуються саме знижки.
+Вплив на супровід. Правило змінюється в одному місці, а компілятор перевіряє, що використано лише відомі категорії покупців.
+
+3.6 Сувора типізація
+
+Опис. Параметр Option Strict On забороняє неявні перетворення зі втратою даних і пізнє зв’язування [4]. Перетворення тексту на число виконують явно та із зазначенням регіональних правил.
+Невдалий приклад:
+  1  Option Strict Off
+  2  
+  3  Namespace Before
+  4  
+  5      Public Module ImplicitTyping
+  6  
+  7          Public Function AddDelivery(price, delivery)
+  8              Return price + delivery
+  9          End Function
+ 10  
+ 11          Public Function DescribeDelivery(price, delivery)
+ 12              Return price + delivery
+ 13          End Function
+ 14  
+ 15      End Module
+ 16  
+ 17  End Namespace
+
+Вдалий приклад:
+  1  Imports System.Globalization
+  2  
+  3  Namespace After
+  4  
+  5      Public Module DeliveryCost
+  6  
+  7          ''' <summary>Додає вартість доставки до ціни, введеної користувачем.</summary>
+  8          ''' <exception cref="FormatException">Текст не є числом.</exception>
+  9          Public Function Add(priceText As String, delivery As Decimal) As Decimal
+ 10              Dim price = Decimal.Parse(priceText, CultureInfo.InvariantCulture)
+ 11              Return price + delivery
+ 12          End Function
+ 13  
+ 14      End Module
+ 15  
+ 16  End Namespace
+
+Чому це важливо. Під час перевірки функція AddDelivery("100", 50) повернула 150, а функція з таким самим тілом DescribeDelivery("100", "50") повернула 10050. Оператор «+» додає числа, але з’єднує рядки, і вибір залежить від типів, відомих лише під час виконання.
+Наслідки порушення. Помилка проявляється не під час компіляції, а в готовій програмі, до того ж без повідомлення.
+Вплив на супровід. Компілятор виявляє несумісні типи одразу після зміни коду, тому рефакторинг стає безпечнішим.
+
+3.7 Короткі методи та ранній вихід
+
+Опис. Метод виконує одне завдання на одному рівні абстракції [9]. Недопустимі дані відхиляють на початку методу або в конструкторі, щоб основний шлях не був вкладеним в умови.
+Невдалий приклад:
+  1  Public Function Process(order As Order) As String
+  2      If order IsNot Nothing Then
+  3          If order.Lines.Count > 0 Then
+  4              Dim total As Decimal = 0
+  5              For Each line In order.Lines
+  6                  If line.Quantity > 0 Then
+  7                      total += line.Price * line.Quantity
+  8                  Else
+  9                      Return "Помилка кількості"
+ 10                  End If
+ 11              Next
+ 12              If order.Customer.Category = CustomerCategory.Wholesale Then
+ 13                  total = total - total * 0.1D
+ 14              ElseIf order.Customer.Category = CustomerCategory.Regular Then
+ 15                  If total > 5000 Then
+ 16                      total = total - total * 0.05D
+ 17                  End If
+ 18              End If
+ 19              If total < 1000 Then
+ 20                  total = total + 80
+ 21              End If
+ 22              Return "До сплати: " & total.ToString("0.00")
+ 23          Else
+ 24              Return "Порожнє замовлення"
+ 25          End If
+ 26      Else
+ 27          Return "Немає замовлення"
+ 28      End If
+ 29  End Function
+
+Вдалий приклад:
+  1  Public Function CalculatePayment(order As Order) As Decimal
+  2      ArgumentNullException.ThrowIfNull(order)
+  3      Dim linesTotal = CalculateLinesTotal(order.Lines)
+  4      Dim discounted = linesTotal - CalculateDiscount(order.Customer.Category, linesTotal)
+  5      Return discounted + CalculateDelivery(discounted)
+  6  End Function
+
+Чому це важливо. Функція Process перевіряє дані, рахує суму, знижку та доставку, а також формує текст. Вона має чотири рівні вкладеності. Після поділу функція CalculatePayment читається як опис правила: сума, знижка, доставка.
+Наслідки порушення. Розрахунок знижки неможливо перевірити окремо, а повернення тексту помилки замість суми змушує викликача розбирати рядок.
+Вплив на супровід. Кожне правило має власний метод і власний тест, тому зміна доставки не зачіпає знижку.
+
+3.8 Коментарі
+
+Опис. Коментар пояснює причину рішення, обмеження або посилання на джерело, а не переказує код. Закоментований код видаляють: його попередні версії зберігає система керування версіями.
+Невдалий приклад:
+  1  Namespace Before
+  2  
+  3      Public Module NoisyComments
+  4  
+  5          ' Функція
+  6          Public Function Vat(price As Decimal) As Decimal
+  7              ' оголошуємо змінну
+  8              Dim r As Decimal
+  9              ' множимо ціну на 0.07
+ 10              r = price * 0.2D
+ 11              ' r = price * 0.18D
+ 12              ' повертаємо r
+ 13              Return r
+ 14          End Function
+ 15  
+ 16      End Module
+ 17  
+ 18  End Namespace
+
+Вдалий приклад:
+  1  Namespace After
+  2  
+  3      Public Module TaxCalculator
+  4  
+  5          ' Основна ставка ПДВ за пунктом 193.1 Податкового кодексу України.
+  6          Private Const VatRate As Decimal = 0.2D
+  7  
+  8          Public Function CalculateVat(price As Decimal) As Decimal
+  9              Return price * VatRate
+ 10          End Function
+ 11  
+ 12      End Module
+ 13  
+ 14  End Namespace
+
+Чому це важливо. У невдалому прикладі коментар повідомляє про множення на 0.07, хоча код множить на 0.2. Компілятор не перевіряє коментарі, тому вони застарівають непомітно.
+Наслідки порушення. Читач не знає, чому вірити — коду чи коментарю, і витрачає час на з’ясування.
+Вплив на супровід. Посилання на пункт кодексу одразу показує, де перевірити чинність ставки.
+
+3.9 Документування коду
+
+Опис. Загальнодоступні типи та методи описують XML-коментарями, які починаються з трьох апострофів [3]. Основні теги: summary — призначення, param — параметр, returns — результат, exception — виняток.
+Невдалий підхід — загальнодоступна функція без опису, як у прикладі іменування. Вдалий приклад:
+  1  ''' <summary>Обчислює суму цін із файлу, де кожен рядок містить одне число.</summary>
+  2  ''' <exception cref="PriceListException">Файл недоступний або пошкоджений.</exception>
+  3  Public Function ReadTotal(path As String) As Decimal
+
+Чому це важливо. Середовище розробки показує такий опис у підказці під час виклику методу, а компілятор може перевірити відповідність назв параметрів.
+Наслідки порушення. Користувач бібліотеки не дізнається про можливий виняток, доки не отримає його в готовій програмі.
+Вплив на супровід. З XML-коментарів автоматично створюють довідник, тому документація зберігається поруч із кодом і змінюється разом із ним.
+
+3.10 Особливості мови: скорочене обчислення умов
+
+Опис. Оператори And та Or завжди обчислюють обидва операнди. Для логічних умов використовують AndAlso та OrElse, які пропускають другий операнд, якщо результат уже відомий [1].
+Невдалий приклад:
+  1  Public Function IsWholesale(customer As Customer) As Boolean
+  2      Return customer IsNot Nothing And customer.Category = CustomerCategory.Wholesale
+  3  End Function
+
+Вдалий приклад:
+  1  Public Function IsWholesale(customer As Customer) As Boolean
+  2      Return customer IsNot Nothing AndAlso
+  3          customer.Category = CustomerCategory.Wholesale
+  4  End Function
+
+Чому це важливо. Для відсутнього покупця невдалий варіант завершився винятком NullReferenceException, хоча умова начебто містить перевірку на Nothing. Вдалий варіант повернув False.
+Наслідки порушення. Захисна перевірка створює хибне відчуття безпеки, а збій виникає лише за певних даних.
+Вплив на супровід. Однаковий вибір операторів усуває потребу аналізувати порядок обчислень у кожній умові.
+
+3.11 Оброблення помилок і звільнення ресурсів
+
+Опис. Замість застарілого On Error Resume Next застосовують Try…Catch [5]. Перехоплюють лише очікувані типи винятків, зберігають первинну причину, а ресурси звільняють оператором Using.
+Невдалий приклад:
+  1  Public Function ReadTotal(path As String) As Decimal
+  2      On Error Resume Next
+  3      Dim total As Decimal = 0
+  4      Dim reader As New StreamReader(path)
+  5      Do Until reader.EndOfStream
+  6          total += CDec(reader.ReadLine())
+  7      Loop
+  8      reader.Close()
+  9      Return total
+ 10  End Function
+
+Вдалий приклад:
+  1  Public Function ReadTotal(path As String) As Decimal
+  2      Try
+  3          Dim total = 0D
+  4          Using reader As New StreamReader(path)
+  5              Do Until reader.EndOfStream
+  6                  total += Decimal.Parse(reader.ReadLine(), CultureInfo.InvariantCulture)
+  7              Loop
+  8          End Using
+  9          Return total
+ 10      Catch exception As IOException
+ 11          Throw New PriceListException($"Не вдалося прочитати файл «{path}».", exception)
+ 12      Catch exception As FormatException
+ 13          Throw New PriceListException($"Файл «{path}» містить не числове значення.", exception)
+ 14      End Try
+ 15  End Function
+
+Чому це важливо. Для файлу з рядками «100», «помилка», «50» невдалий варіант повернув правдоподібну, але хибну суму 150. Під час перевірки виявлено ще серйозніший наслідок: якщо файлу немає, об’єкт читання не створюється, умова завершення циклу ніколи не виконується і програма зависає.
+Наслідки порушення. Помилка приховується, а користувач приймає рішення на підставі неправильних даних.
+Вплив на супровід. Виняток PriceListException містить назву файлу та первинну причину, тому несправність можна знайти за журналом без повторного відтворення.
+
+3.12 Інструменти автоматизації
+
+Опис. Домовленості дієві тоді, коли їх перевіряє інструмент. У проєкті використано аналізатори, що входять до складу .NET SDK [6], правила .editorconfig та підготовлений сценарій pre-commit, який система Git виконує перед збереженням змін [7]:
+  1  #!/bin/sh
+  2  # Не дозволяє зберегти зміни, якщо проєкт не збирається або тести не пройдено.
+  3  dotnet build --warnaserror || exit 1
+  4  dotnet run --no-build -- test || exit 1
+
+Практичний результат. Під час підготовки прикладів аналізатор знайшов кілька недоліків: підкреслення в назвах тестів (правило CA1707), зайве створення масивів (CA1861) та створення порожнього масиву (CA1825). Усі зауваження виправлено, і лише після цього збирання завершилося успішно.
+Наслідки порушення. Без автоматичної перевірки дотримання правил залежить від уважності людини, а зауваження щодо стилю відволікають рецензента від логіки.
+Вплив на супровід. Ті самі команди можна виконати на сервері безперервної інтеграції, тож код із помилками не потрапить до основної гілки.
+
+3.13 Розробка на основі тестів
+
+Опис. Розробник спочатку пише тест, який описує потрібну поведінку, потім — найпростіший код, що проходить тест, і нарешті поліпшує структуру коду. Назва тесту формулює правило, а сам тест містить підготовку, дію та перевірку.
+  1  Public Sub WholesaleOrderGetsTenPercentDiscount()
+  2      Dim order = CreateOrder(CustomerCategory.Wholesale, price:=1000D, quantity:=2)
+  3      AssertEqual(1800D, PriceCalculator.CalculatePayment(order))
+  4  End Sub
+  5  
+  6  Public Sub RegularDiscountStartsAboveThreshold()
+  7      AssertEqual(0D, PriceCalculator.CalculateDiscount(CustomerCategory.Regular, 5000D))
+  8      AssertEqual(300D, PriceCalculator.CalculateDiscount(CustomerCategory.Regular, 6000D))
+  9  End Sub
+
+Чому це важливо. Тест порогу фіксує межу: для суми рівно 5000 грн знижки немає, а для 6000 грн вона становить 300 грн. Усне формулювання «від п’яти тисяч» допускало б два тлумачення.
+Наслідки порушення. Без тестів рефакторинг виконують навмання, тому застарілий код намагаються не змінювати.
+Вплив на супровід. Тести є прикладами використання класів, які завжди відповідають дійсності, бо перевіряються під час кожного збирання.
+
+3.14 Узагальнення рекомендацій
+
+Зв’язок рекомендацій з помилками, які вони попереджають, наведено в таблиці 3.1.
+Таблиця 3.1 — Рекомендації та помилки, яким вони запобігають
+Рекомендація | Помилка, що попереджається | Засіб контролю
+Сувора типізація | Неявне з’єднання рядків замість додавання | Option Strict On
+Оператори AndAlso, OrElse | Звертання до відсутнього об’єкта | Перевірка коду, тести
+Try…Catch та Using | Приховані помилки, незвільнені файли | Аналізатор, тести
+Константи й переліки | Неузгоджена зміна однакових чисел | Перевірка коду
+Іменування та форматування | Хибне розуміння призначення коду | .editorconfig
+Автоматичні тести | Непомітна зміна поведінки | Сценарій pre-commit
+
+Повні тексти файлів наведено в додатку В, слайди презентації — у додатку Б, відомості про відеозапис — у додатку А.
+
+4 ВИСНОВКИ
+
+Під час роботи досліджено основні рекомендації щодо написання коду мовою Visual Basic (.NET): структуру проєкту, форматування, іменування, використання констант, сувору типізацію, поділ на методи, коментарі, документування, скорочене обчислення умов, оброблення помилок, автоматизацію та розробку на основі тестів.
+Для кожної рекомендації створено приклади, які перевірено компілятором .NET SDK 10 і шістьма тестами. Перевірка показала, що порушення рекомендацій призводить до цілком конкретних збоїв: неправильної суми через неявне перетворення типів, винятку через оператор And, прихованої помилки та зависання через On Error Resume Next.
+Найбільшу користь дають рекомендації, виконання яких контролює інструмент. Тому новий проєкт доцільно починати з параметра Option Strict On, файлу .editorconfig та автоматичного запуску тестів.
+
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+
+1) Visual Basic coding conventions. Microsoft Learn. URL: https://learn.microsoft.com/en-us/dotnet/visual-basic/programming-guide/program-structure/coding-conventions (дата звернення: 25.12.2026).
+2) Visual Basic naming conventions. Microsoft Learn. URL: https://learn.microsoft.com/en-us/dotnet/visual-basic/programming-guide/program-structure/naming-conventions (дата звернення: 25.12.2026).
+3) Documenting your code with XML (Visual Basic). Microsoft Learn. URL: https://learn.microsoft.com/en-us/dotnet/visual-basic/programming-guide/program-structure/documenting-your-code-with-xml (дата звернення: 25.12.2026).
+4) Option Strict statement. Microsoft Learn. URL: https://learn.microsoft.com/en-us/dotnet/visual-basic/language-reference/statements/option-strict-statement (дата звернення: 25.12.2026).
+5) Try…Catch…Finally statement (Visual Basic). Microsoft Learn. URL: https://learn.microsoft.com/en-us/dotnet/visual-basic/language-reference/statements/try-catch-finally-statement (дата звернення: 25.12.2026).
+6) Code analysis in .NET. Microsoft Learn. URL: https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/overview (дата звернення: 25.12.2026).
+7) githooks Documentation. Git. URL: https://git-scm.com/docs/githooks (дата звернення: 25.12.2026).
+8) McConnell S. Code Complete : A Practical Handbook of Software Construction. 2nd ed. Redmond : Microsoft Press, 2004. 960 p.
+9) Martin R. C. Clean Code : A Handbook of Agile Software Craftsmanship. Upper Saddle River : Prentice Hall, 2008. 464 p.
+
+ДОДАТОК А
+Відеозапис доповіді
+
+Посилання на відеозапис доповіді: [додати посилання на YouTube після завантаження відео]
+Хронологічний опис відеозапису:
+00:00 — Вступ: тема, мета та структура доповіді
+00:40 — Структура проєкту та форматування
+01:35 — Іменування, константи та переліки
+02:40 — Сувора типізація
+03:35 — Короткі методи
+04:20 — Коментарі та документування
+05:10 — Скорочене обчислення умов і оброблення помилок
+06:15 — Інструменти та тести: демонстрація роботи
+07:35 — Висновки
+
+ДОДАТОК Б
+Слайди презентації
+
+Рисунок Б.1 — Слайд 1. Титульний слайд
+  Харківський національний університет радіоелектроніки
+  Практичне завдання № 1. Аналіз та рефакторинґ коду
+  Основні рекомендації написання коду для мови програмування Visual Basic (.NET)
+  Доповідач: ст. гр. ПЗПІ-24-5 Шевченко Денис Біролович
+  Перевірив: ст. викладач катедри ПІ Сокорчук Ігор Петрович
+  Харків 2026
+
+Рисунок Б.2 — Слайд 2. Мова Visual Basic і перевірка прикладів
+  Об'єктно-орієнтована мова зі статичною типізацією для платформи .NET
+  Має режими сумісності, успадковані від старих версій
+  Саме ці режими є джерелом специфічних помилок
+  Кожна рекомендація має невдалий і вдалий приклади
+  Усі приклади зібрано в один проєкт і скомпільовано
+  Попередження аналізатора вважаються помилками
+  Результат: 0 попереджень, 6 тестів пройдено
+
+Рисунок Б.3 — Слайд 3. Структура проєкту та форматування
+  Один тип — один файл, назва файлу збігається з назвою типу
+  Один оператор у рядку, відступ — чотири пробіли
+  Суворі параметри задають у файлі проєкту, а не в кожному файлі
+  Правила оформлення зберігає файл .editorconfig
+
+Рисунок Б.4 — Слайд 4. Іменування, константи та переліки
+  Типи й методи — з великої літери, параметри — з малої
+  Метод називають дієсловом, логічне значення — твердженням
+  Число зі змістом замінюють константою або переліком
+
+Рисунок Б.5 — Слайд 5. Сувора типізація
+  Оператор «+» додає числа, але з'єднує рядки
+  Без суворої перевірки помилка видна лише в готовій програмі
+  Явне перетворення враховує регіональні правила
+
+Рисунок Б.6 — Слайд 6. Короткі методи замість вкладених умов
+  Метод виконує одне завдання на одному рівні абстракції
+  Недопустимі дані відхиляє конструктор
+  Кожне правило можна перевірити окремим тестом
+
+Рисунок Б.7 — Слайд 7. Коментарі та документування
+  Коментар пояснює причину, а не переказує код
+  Закоментований код видаляють: історію зберігає Git
+  XML-коментарі показує підказка середовища розробки
+
+Рисунок Б.8 — Слайд 8. Особливість мови: AndAlso замість And
+  Оператор And завжди обчислює обидві частини умови
+  AndAlso не обчислює другу частину, якщо перша хибна
+  Аналогічно замість Or використовують OrElse
+
+Рисунок Б.9 — Слайд 9. Оброблення помилок і ресурсів
+  Пошкоджений файл: до — хибна сума 150, після — виняток
+  Відсутній файл: старий варіант зациклюється назавжди
+  Using закриває файл навіть після помилки
+
+Рисунок Б.10 — Слайд 10. Інструменти автоматизації
+  Аналізатори .NET SDK перевіряють код під час збирання
+  Параметр --warnaserror перетворює попередження на помилки
+  Файл .editorconfig задає відступи та правила іменування
+  Сценарій pre-commit запускає збирання й тести перед збереженням
+  Ті самі команди виконує сервер безперервної інтеграції
+  Аналізатор знайшов недоліки навіть у прикладах цієї доповіді
+  Правила CA1707, CA1825 і CA1861: зауваження виправлено
+
+Рисунок Б.11 — Слайд 11. Тестування та висновки
+  Тест спочатку описує поведінку, потім з'являється код
+  Приклад: для 5000 грн знижки немає, для 6000 грн — 300 грн
+  Порушення рекомендацій призводить до конкретних збоїв
+  Починати проєкт варто з Option Strict On
+  Правила дієві, коли їх перевіряє інструмент
+  Короткий, зрозумілий код дешевше супроводжувати
+
+Рисунок Б.12 — Слайд 12. Використані джерела
+  1. Visual Basic coding conventions. Microsoft Learn
+  2. Visual Basic naming conventions. Microsoft Learn
+  3. Documenting your code with XML. Microsoft Learn
+  4. Option Strict statement. Microsoft Learn
+  5. Try…Catch…Finally statement. Microsoft Learn
+  6. Code analysis in .NET. Microsoft Learn
+  7. githooks Documentation. Git
+  8. McConnell S. Code Complete. 2nd ed. 2004
+  9. Martin R. C. Clean Code. 2008
+
+
+ДОДАТОК В
+Програмний код прикладів
+
+Посилання на код у репозиторії GitHub: https://github.com/NureShevchenkoDenys/ark-pzpi-24-5-shevchenko-denys/tree/main/Pract1
+
+В.1 Файл проєкту та правила оформлення
+
+Файл .editorconfig:
+  1  root = true
+  2  
+  3  [*.vb]
+  4  charset = utf-8
+  5  indent_style = space
+  6  indent_size = 4
+  7  insert_final_newline = true
+  8  trim_trailing_whitespace = true
+  9  
+ 10  # Назви типів і методів починаються з великої літери.
+ 11  dotnet_naming_rule.members_pascal_case.symbols = public_members
+ 12  dotnet_naming_rule.members_pascal_case.style = pascal_case
+ 13  dotnet_naming_rule.members_pascal_case.severity = warning
+ 14  dotnet_naming_symbols.public_members.applicable_kinds = class, module, enum, method, property
+ 15  dotnet_naming_style.pascal_case.capitalization = pascal_case
+ 16  
+ 17  # Файли з навмисно невдалими прикладами не аналізуються.
+ 18  [Before/*.vb]
+ 19  generated_code = true
+
+
+В.2 Приклади до застосування рекомендацій
+
+Вміст каталогу Before, який не ввійшов до основної частини повністю.
+Файл Before/LongMethod.vb:
+  1  Imports CodingGuidelines.After
+  2  
+  3  Namespace Before
+  4  
+  5      Public Module LongMethod
+  6  
+  7          Public Function Process(order As Order) As String
+  8              If order IsNot Nothing Then
+  9                  If order.Lines.Count > 0 Then
+ 10                      Dim total As Decimal = 0
+ 11                      For Each line In order.Lines
+ 12                          If line.Quantity > 0 Then
+ 13                              total += line.Price * line.Quantity
+ 14                          Else
+ 15                              Return "Помилка кількості"
+ 16                          End If
+ 17                      Next
+ 18                      If order.Customer.Category = CustomerCategory.Wholesale Then
+ 19                          total = total - total * 0.1D
+ 20                      ElseIf order.Customer.Category = CustomerCategory.Regular Then
+ 21                          If total > 5000 Then
+ 22                              total = total - total * 0.05D
+ 23                          End If
+ 24                      End If
+ 25                      If total < 1000 Then
+ 26                          total = total + 80
+ 27                      End If
+ 28                      Return "До сплати: " & total.ToString("0.00")
+ 29                  Else
+ 30                      Return "Порожнє замовлення"
+ 31                  End If
+ 32              Else
+ 33                  Return "Немає замовлення"
+ 34              End If
+ 35          End Function
+ 36  
+ 37      End Module
+ 38  
+ 39  End Namespace
+
+Файл Before/EagerConditions.vb:
+  1  Imports CodingGuidelines.After
+  2  
+  3  Namespace Before
+  4  
+  5      Public Module EagerConditions
+  6  
+  7          Public Function IsWholesale(customer As Customer) As Boolean
+  8              Return customer IsNot Nothing And customer.Category = CustomerCategory.Wholesale
+  9          End Function
+ 10  
+ 11      End Module
+ 12  
+ 13  End Namespace
+
+Файл Before/IgnoredErrors.vb:
+  1  Imports System.IO
+  2  
+  3  Namespace Before
+  4  
+  5      Public Module IgnoredErrors
+  6  
+  7          Public Function ReadTotal(path As String) As Decimal
+  8              On Error Resume Next
+  9              Dim total As Decimal = 0
+ 10              Dim reader As New StreamReader(path)
+ 11              Do Until reader.EndOfStream
+ 12                  total += CDec(reader.ReadLine())
+ 13              Loop
+ 14              reader.Close()
+ 15              Return total
+ 16          End Function
+ 17  
+ 18      End Module
+ 19  
+ 20  End Namespace
+
+
+В.3 Приклади після застосування рекомендацій
+
+Вміст каталогів After та Tests.
+Файл After/Customer.vb:
+  1  Namespace After
+  2  
+  3      ''' <summary>Категорія покупця, від якої залежить знижка.</summary>
+  4      Public Enum CustomerCategory
+  5          Retail
+  6          Regular
+  7          Wholesale
+  8      End Enum
+  9  
+ 10      Public Class Customer
+ 11  
+ 12          Public Sub New(name As String, category As CustomerCategory)
+ 13              Me.Name = name
+ 14              Me.Category = category
+ 15          End Sub
+ 16  
+ 17          Public ReadOnly Property Name As String
+ 18  
+ 19          Public ReadOnly Property Category As CustomerCategory
+ 20  
+ 21      End Class
+ 22  
+ 23  End Namespace
+
+Файл After/Order.vb:
+  1  Namespace After
+  2  
+  3      ''' <summary>Замовлення покупця, що містить щонайменше один рядок.</summary>
+  4      Public Class Order
+  5  
+  6          Public Sub New(customer As Customer, lines As IEnumerable(Of OrderLine))
+  7              ArgumentNullException.ThrowIfNull(customer)
+  8              ArgumentNullException.ThrowIfNull(lines)
+  9              Me.Customer = customer
+ 10              Me.Lines = lines.ToList()
+ 11              If Me.Lines.Count = 0 Then
+ 12                  Throw New ArgumentException("Замовлення не містить товарів.", NameOf(lines))
+ 13              End If
+ 14          End Sub
+ 15  
+ 16          Public ReadOnly Property Customer As Customer
+ 17  
+ 18          Public ReadOnly Property Lines As IReadOnlyList(Of OrderLine)
+ 19  
+ 20      End Class
+ 21  
+ 22  End Namespace
+
+Файл After/PriceCalculator.vb:
+  1  Namespace After
+  2  
+  3      ''' <summary>Обчислює вартість замовлення з урахуванням знижки та доставки.</summary>
+  4      Public Module PriceCalculator
+  5  
+  6          Private Const RegularDiscountRate As Decimal = 0.05D
+  7          Private Const WholesaleDiscountRate As Decimal = 0.1D
+  8          Private Const RegularDiscountThreshold As Decimal = 5000D
+  9          Private Const FreeDeliveryThreshold As Decimal = 1000D
+ 10          Private Const DeliveryPrice As Decimal = 80D
+ 11  
+ 12          ''' <summary>Обчислює остаточну суму до сплати.</summary>
+ 13          ''' <param name="order">Замовлення, перевірене під час створення.</param>
+ 14          ''' <returns>Сума у гривнях разом із доставкою.</returns>
+ 15          ''' <exception cref="ArgumentNullException">Замовлення не задано.</exception>
+ 16          Public Function CalculatePayment(order As Order) As Decimal
+ 17              ArgumentNullException.ThrowIfNull(order)
+ 18              Dim linesTotal = CalculateLinesTotal(order.Lines)
+ 19              Dim discounted = linesTotal - CalculateDiscount(order.Customer.Category, linesTotal)
+ 20              Return discounted + CalculateDelivery(discounted)
+ 21          End Function
+ 22  
+ 23          Public Function CalculateLinesTotal(lines As IEnumerable(Of OrderLine)) As Decimal
+ 24              Return lines.Sum(Function(line) line.Amount)
+ 25          End Function
+ 26  
+ 27          Public Function CalculateDiscount(category As CustomerCategory, amount As Decimal) As Decimal
+ 28              Select Case category
+ 29                  Case CustomerCategory.Wholesale
+ 30                      Return amount * WholesaleDiscountRate
+ 31                  Case CustomerCategory.Regular
+ 32                      Return If(amount > RegularDiscountThreshold, amount * RegularDiscountRate, 0D)
+ 33                  Case Else
+ 34                      Return 0D
+ 35              End Select
+ 36          End Function
+ 37  
+ 38          Private Function CalculateDelivery(amount As Decimal) As Decimal
+ 39              Return If(amount < FreeDeliveryThreshold, DeliveryPrice, 0D)
+ 40          End Function
+ 41  
+ 42      End Module
+ 43  
+ 44  End Namespace
+
+Файл After/PriceListReader.vb:
+  1  Imports System.Globalization
+  2  Imports System.IO
+  3  
+  4  Namespace After
+  5  
+  6      ''' <summary>Помилка читання прайс-листа, зрозуміла користувачеві.</summary>
+  7      Public Class PriceListException
+  8          Inherits Exception
+  9  
+ 10          Public Sub New(message As String, innerException As Exception)
+ 11              MyBase.New(message, innerException)
+ 12          End Sub
+ 13  
+ 14      End Class
+ 15  
+ 16      Public Module PriceListReader
+ 17  
+ 18          ''' <summary>Обчислює суму цін із файлу, де кожен рядок містить одне число.</summary>
+ 19          ''' <exception cref="PriceListException">Файл недоступний або пошкоджений.</exception>
+ 20          Public Function ReadTotal(path As String) As Decimal
+ 21              Try
+ 22                  Dim total = 0D
+ 23                  Using reader As New StreamReader(path)
+ 24                      Do Until reader.EndOfStream
+ 25                          total += Decimal.Parse(reader.ReadLine(), CultureInfo.InvariantCulture)
+ 26                      Loop
+ 27                  End Using
+ 28                  Return total
+ 29              Catch exception As IOException
+ 30                  Throw New PriceListException($"Не вдалося прочитати файл «{path}».", exception)
+ 31              Catch exception As FormatException
+ 32                  Throw New PriceListException($"Файл «{path}» містить не числове значення.", exception)
+ 33              End Try
+ 34          End Function
+ 35  
+ 36      End Module
+ 37  
+ 38  End Namespace
+
+Файл Tests/PriceCalculatorTests.vb:
+  1  Imports System.IO
+  2  Imports CodingGuidelines.After
+  3  
+  4  Namespace Tests
+  5  
+  6      ''' <summary>Тести, що описують правила розрахунку вартості замовлення.</summary>
+  7      Public Module PriceCalculatorTests
+  8  
+  9          Public Sub SmallRetailOrderIncludesDelivery()
+ 10              Dim order = CreateOrder(CustomerCategory.Retail, price:=300D, quantity:=2)
+ 11              AssertEqual(680D, PriceCalculator.CalculatePayment(order))
+ 12          End Sub
+ 13  
+ 14          Public Sub WholesaleOrderGetsTenPercentDiscount()
+ 15              Dim order = CreateOrder(CustomerCategory.Wholesale, price:=1000D, quantity:=2)
+ 16              AssertEqual(1800D, PriceCalculator.CalculatePayment(order))
+ 17          End Sub
+ 18  
+ 19          Public Sub RegularDiscountStartsAboveThreshold()
+ 20              AssertEqual(0D, PriceCalculator.CalculateDiscount(CustomerCategory.Regular, 5000D))
+ 21              AssertEqual(300D, PriceCalculator.CalculateDiscount(CustomerCategory.Regular, 6000D))
+ 22          End Sub
+ 23  
+ 24          Public Sub InvalidDataIsRejected()
+ 25              AssertThrows(Of ArgumentOutOfRangeException)(Function() New OrderLine(10D, 0))
+ 26              AssertThrows(Of ArgumentException)(
+ 27                  Function() New Order(New Customer("Тест", CustomerCategory.Retail), Array.Empty(Of OrderLine)()))
+ 28              AssertThrows(Of FormatException)(Sub() DeliveryCost.Add("сто", 50D))
+ 29          End Sub
+ 30  
+ 31          Public Sub MissingCustomerIsNotWholesale()
+ 32              AssertEqual(False, CustomerRules.IsWholesale(Nothing))
+ 33          End Sub
+ 34  
+ 35          Public Sub PriceListIsSummedOrRejected()
+ 36              Dim validLines = {"10.50", "20"}
+ 37              Dim invalidLines = {"10", "помилка"}
+ 38              Dim path = IO.Path.GetTempFileName()
+ 39              Try
+ 40                  File.WriteAllLines(path, validLines)
+ 41                  AssertEqual(30.5D, PriceListReader.ReadTotal(path))
+ 42                  File.WriteAllLines(path, invalidLines)
+ 43                  AssertThrows(Of PriceListException)(Sub() PriceListReader.ReadTotal(path))
+ 44              Finally
+ 45                  File.Delete(path)
+ 46              End Try
+ 47          End Sub
+ 48  
+ 49          Private Function CreateOrder(
+ 50              category As CustomerCategory, price As Decimal, quantity As Integer) As Order
+ 51              Return New Order(New Customer("Тест", category), {New OrderLine(price, quantity)})
+ 52          End Function
+ 53  
+ 54      End Module
+ 55  
+ 56  End Namespace
+
+Файл Tests/TestRunner.vb:
+  1  Namespace Tests
+  2  
+  3      ''' <summary>Мінімальний засіб запуску тестів без зовнішніх бібліотек.</summary>
+  4      Public Module TestRunner
+  5  
+  6          Private failureCount As Integer
+  7  
+  8          Public Function RunAll() As Integer
+  9              Dim tests = GetType(PriceCalculatorTests).GetMethods().
+ 10                  Where(Function(method) method.IsStatic AndAlso method.ReturnType Is GetType(Void)).
+ 11                  ToList()
+ 12              For Each test In tests
+ 13                  Dim failuresBefore = failureCount
+ 14                  test.Invoke(Nothing, Nothing)
+ 15                  Console.WriteLine($"[{If(failureCount = failuresBefore, " OK ", "FAIL")}] {test.Name}")
+ 16              Next
+ 17              Console.WriteLine($"Тестів: {tests.Count}, помилок: {failureCount}")
+ 18              Return If(failureCount = 0, 0, 1)
+ 19          End Function
+ 20  
+ 21          Public Sub AssertEqual(Of T)(expected As T, actual As T)
+ 22              If Not EqualityComparer(Of T).Default.Equals(expected, actual) Then
+ 23                  failureCount += 1
+ 24                  Console.WriteLine($"  Очікувалося {expected}, отримано {actual}")
+ 25              End If
+ 26          End Sub
+ 27  
+ 28          Public Sub AssertThrows(Of TException As Exception)(action As Action)
+ 29              Try
+ 30                  action()
+ 31              Catch exception As TException
+ 32                  Return
+ 33              End Try
+ 34              failureCount += 1
+ 35              Console.WriteLine($"  Очікувався виняток {GetType(TException).Name}")
+ 36          End Sub
+ 37  
+ 38      End Module
+ 39  
+ 40  End Namespace
+
+Файл Demonstration.vb:
+  1  Imports System.IO
+  2  Imports CodingGuidelines.After
+  3  Imports CodingGuidelines.Before
+  4  
+  5  ''' <summary>Показує, чим поведінка невдалих прикладів відрізняється від поведінки вдалих.</summary>
+  6  Module Demonstration
+  7  
+  8      Sub Show()
+  9          ShowTyping()
+ 10          ShowShortCircuit()
+ 11          ShowErrorHandling()
+ 12      End Sub
+ 13  
+ 14      Private Sub ShowTyping()
+ 15          Console.WriteLine("Неявне перетворення типів")
+ 16          Console.WriteLine($"  до:    {ImplicitTyping.AddDelivery("100", 50)}, " &
+ 17                            $"{ImplicitTyping.DescribeDelivery("100", "50")}")
+ 18          Console.WriteLine($"  після: {DeliveryCost.Add("100", 50D)}")
+ 19      End Sub
+ 20  
+ 21      Private Sub ShowShortCircuit()
+ 22          Console.WriteLine("Перевірка відсутнього покупця")
+ 23          Try
+ 24              Console.WriteLine($"  до:    {EagerConditions.IsWholesale(Nothing)}")
+ 25          Catch exception As NullReferenceException
+ 26              Console.WriteLine($"  до:    {exception.GetType().Name}")
+ 27          End Try
+ 28          Console.WriteLine($"  після: {CustomerRules.IsWholesale(Nothing)}")
+ 29      End Sub
+ 30  
+ 31      Private Sub ShowErrorHandling()
+ 32          Dim lines = {"100", "помилка", "50"}
+ 33          Dim path = IO.Path.GetTempFileName()
+ 34          Try
+ 35              File.WriteAllLines(path, lines)
+ 36              Console.WriteLine("Читання пошкодженого файлу")
+ 37              Console.WriteLine($"  до:    сума {IgnoredErrors.ReadTotal(path)}")
+ 38              Console.WriteLine($"  після: сума {PriceListReader.ReadTotal(path)}")
+ 39          Catch exception As PriceListException
+ 40              Console.WriteLine($"  після: {exception.InnerException.GetType().Name}")
+ 41          Finally
+ 42              File.Delete(path)
+ 43          End Try
+ 44      End Sub
+ 45  
+ 46  End Module
+
